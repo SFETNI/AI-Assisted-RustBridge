@@ -5,13 +5,14 @@ import sys
 
 from .analyze import analyze
 from .eval import benchmark, load_corpus, verify
-from .integrity import check
+from .integrity import DEFAULT_SUITE, SUITES, check
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="rustbridge")
     parser.add_argument("--root", type=Path, default=Path.cwd(), help="Repository root containing benchmarks/")
     parser.add_argument("--output", type=Path, help="Write JSON report to this path")
+    parser.add_argument("--suite", default=DEFAULT_SUITE, choices=list(SUITES), help="Frozen benchmark suite")
     sub = parser.add_subparsers(dest="command", required=True)
     inv = sub.add_parser("analyze", help="Static AST inventory; does not execute source")
     inv.add_argument("path", type=Path)
@@ -26,19 +27,21 @@ def main(argv=None):
     bench.add_argument("--rows", type=int, default=1024)
     bench.add_argument("--cols", type=int, default=16)
     bench.add_argument("--repeats", type=int, default=15)
+    bench.add_argument("--protocol", choices=["list", "ndarray"], default="list", help="How the candidate receives arrays")
+    bench.add_argument("--baseline", action="append", default=[], help="Extra implementation to time (module or .py path); repeatable")
     args = parser.parse_args(argv)
     try:
         if args.command == "analyze":
             result = analyze(args.path)
         elif args.command == "check-integrity":
-            result = {"ok": True, "hashes": check(args.root)}
+            result = {"ok": True, "suite": args.suite, "hashes": check(args.root, args.suite)}
         elif args.command == "tasks":
-            tasks, cases, _ = load_corpus(args.root)
+            tasks, cases, _ = load_corpus(args.root, args.suite)
             result = {"tasks": list(tasks.values()), "case_count": len(cases)}
         elif args.command == "verify":
-            result = verify(args.root, args.candidate, args.split, args.task)
+            result = verify(args.root, args.candidate, args.split, args.task, args.suite)
         else:
-            result = benchmark(args.root, args.candidate, args.rows, args.cols, args.repeats)
+            result = benchmark(args.root, args.candidate, args.rows, args.cols, args.repeats, args.suite, args.protocol, tuple(args.baseline))
         text = json.dumps(result, indent=2, allow_nan=False) + "\n"
         if args.output:
             args.output.parent.mkdir(parents=True, exist_ok=True)

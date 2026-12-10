@@ -1,0 +1,6 @@
+{
+  "benchmarks/loops-v1/reference.py": "973e0db436de22bdf9e66811cdd59553118e490bfe336be60f5c9792d38b1487",
+  "benchmarks/loops-v1/contracts.json": "fbf6d1b43d69261ac934ec6744511982c93a8118eb50099122dba09c6385e7ef",
+  "benchmarks/loops-v1/cases.json": "3934334b1fb5967447f58af32f9ca99c1ebe0bc16eb82cd6142facca06353077",
+  "benchmarks/loops-v1/build_fixtures.py": "3a15405b4419f308847b7dd929ca6dd5527caf56cd4e24ae146749b9f435bb46"
+}
