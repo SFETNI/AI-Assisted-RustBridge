@@ -4,6 +4,8 @@ from pathlib import Path
 import sys
 
 from .analyze import analyze
+from .decide import decide, to_markdown
+from .fuzz import fuzz
 from .eval import benchmark, load_corpus, verify
 from .integrity import DEFAULT_SUITE, SUITES, check
 
@@ -29,6 +31,22 @@ def main(argv=None):
     bench.add_argument("--repeats", type=int, default=15)
     bench.add_argument("--protocol", choices=["list", "ndarray"], default="list", help="How the candidate receives arrays")
     bench.add_argument("--baseline", action="append", default=[], help="Extra implementation to time (module or .py path); repeatable")
+    fz = sub.add_parser("fuzz", help="Property-based differential testing against the reference")
+    fz.add_argument("--candidate", required=True)
+    fz.add_argument("--task")
+    fz.add_argument("--examples", type=int, default=200)
+    fz.add_argument("--protocol", choices=["list", "ndarray"], default="list")
+    fz.add_argument("--valid-only", action="store_true", help="Do not generate out-of-contract inputs")
+    dec = sub.add_parser("decide", help="Verify + fuzz + benchmark, then a migrate/keep verdict per task")
+    dec.add_argument("--candidate", required=True)
+    dec.add_argument("--protocol", choices=["list", "ndarray"], default="list")
+    dec.add_argument("--baseline", action="append", default=[])
+    dec.add_argument("--examples", type=int, default=200)
+    dec.add_argument("--rows", type=int, default=1024)
+    dec.add_argument("--cols", type=int, default=16)
+    dec.add_argument("--repeats", type=int, default=15)
+    dec.add_argument("--min-gain", type=float, default=1.5)
+    dec.add_argument("--markdown", type=Path, help="Also write a Markdown report to this path")
     args = parser.parse_args(argv)
     try:
         if args.command == "analyze":
@@ -40,6 +58,13 @@ def main(argv=None):
             result = {"tasks": list(tasks.values()), "case_count": len(cases)}
         elif args.command == "verify":
             result = verify(args.root, args.candidate, args.split, args.task, args.suite)
+        elif args.command == "fuzz":
+            result = fuzz(args.root, args.candidate, args.suite, args.task, args.examples, args.protocol, not args.valid_only)
+        elif args.command == "decide":
+            result = decide(args.root, args.candidate, args.suite, args.protocol, tuple(args.baseline), args.examples, args.rows, args.cols, args.repeats, args.min_gain)
+            if args.markdown:
+                args.markdown.parent.mkdir(parents=True, exist_ok=True)
+                args.markdown.write_text(to_markdown(result), encoding="utf-8")
         else:
             result = benchmark(args.root, args.candidate, args.rows, args.cols, args.repeats, args.suite, args.protocol, tuple(args.baseline))
         text = json.dumps(result, indent=2, allow_nan=False) + "\n"

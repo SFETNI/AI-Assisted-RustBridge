@@ -7,10 +7,11 @@ name = "rustbridge-ai"
 version = "0.1.0.dev0"
 description = "Local-first, evidence-driven Python-to-Rust migration toolkit"
 requires-python = ">=3.11"
-dependencies = ["numpy>=1.26,<3"]
+dependencies = ["numpy>=1.26,<3", "hypothesis>=6.100,<7"]
 
 [project.optional-dependencies]
 dev = ["pytest>=8,<10", "maturin>=1.8,<2"]
+baselines = ["numba>=0.61"]
 
 [project.scripts]
 rustbridge = "rustbridge.cli:main"
