@@ -1,33 +1,58 @@
 import importlib
-from copy import deepcopy
 import importlib.util
 import json
+import platform
+import sys
+from copy import deepcopy
 from pathlib import Path
 from statistics import median
 from time import perf_counter_ns
-import platform
-import sys
 
 import numpy as np
 
-from .integrity import check
+from .integrity import DEFAULT_SUITE, check, suite_info
+from .workloads import describe, workloads
+
+PROTOCOLS = ("list", "ndarray")
 
 
-def load_reference(root: Path):
-    spec = importlib.util.spec_from_file_location("rustbridge_public_reference", root / "benchmarks/reference.py")
+def _load_file(path: Path, module_name: str):
+    spec = importlib.util.spec_from_file_location(module_name, path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"cannot load {path}")
     module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    # Registered like a normal import so tools that look modules up by name (e.g. Numba's cache) work.
+    sys.modules[module_name] = module
+    try:
+        spec.loader.exec_module(module)
+    except BaseException:
+        sys.modules.pop(module_name, None)
+        raise
     return module
 
 
-def load_candidate(name: str, root: Path):
-    return load_reference(root) if name == "reference" else importlib.import_module(name)
+def load_reference(root: Path, suite: str = DEFAULT_SUITE):
+    name = "rustbridge_public_reference_" + suite.replace("-", "_")
+    return _load_file(root / suite_info(suite)["dir"] / "reference.py", name)
 
 
-def load_corpus(root: Path):
-    hashes = check(root)
-    contracts = json.loads((root / "benchmarks/contracts.json").read_text())
-    cases = json.loads((root / "benchmarks/cases.json").read_text())["cases"]
+def load_candidate(name: str, root: Path, suite: str = DEFAULT_SUITE):
+    """`reference` (harness smoke test), a path to a .py file, or an importable module name."""
+    if name == "reference":
+        return load_reference(root, suite)
+    if name.endswith(".py"):
+        path = Path(name)
+        if not path.is_file():
+            raise ImportError(f"candidate file not found: {name}")
+        return _load_file(path.resolve(), "rustbridge_candidate_" + path.stem)
+    return importlib.import_module(name)
+
+
+def load_corpus(root: Path, suite: str = DEFAULT_SUITE):
+    hashes = check(root, suite)
+    base = root / suite_info(suite)["dir"]
+    contracts = json.loads((base / "contracts.json").read_text())
+    cases = json.loads((base / "cases.json").read_text())["cases"]
     return {t["id"]: t for t in contracts["tasks"]}, cases, hashes
 
 
@@ -46,9 +71,9 @@ def compare(actual, expected, contract: dict) -> tuple[bool, str, float | None]:
         return False, f"invalid output: {exc}", None
 
 
-def verify(root: Path, candidate: str, split: str = "all", task: str | None = None):
-    contracts, cases, hashes = load_corpus(root)
-    module = load_candidate(candidate, root)
+def verify(root: Path, candidate: str, split: str = "all", task: str | None = None, suite: str = DEFAULT_SUITE):
+    contracts, cases, hashes = load_corpus(root, suite)
+    module = load_candidate(candidate, root, suite)
     results = []
     for case in cases:
         if (split != "all" and case["split"] != split) or (task and case["task"] != task):
@@ -72,14 +97,23 @@ def verify(root: Path, candidate: str, split: str = "all", task: str | None = No
             if inputs != case["args"]:
                 passed, reason = False, "input mutation"
         results.append({"id": case["id"], "task": case["task"], "split": case["split"], "passed": passed, "reason": reason, "max_abs_error": error})
-    check(root)
+    check(root, suite)
     if not results:
         raise ValueError("No cases selected")
-    return {"candidate": candidate, "split": split, "task": task, "passed": sum(r["passed"] for r in results), "total": len(results), "all_passed": all(r["passed"] for r in results), "corpus_hashes": hashes, "results": results}
+    return {"suite": suite, "candidate": candidate, "split": split, "task": task, "passed": sum(r["passed"] for r in results), "total": len(results), "all_passed": all(r["passed"] for r in results), "corpus_hashes": hashes, "results": results}
 
 
-def _time(fn, args, repeats: int) -> float:
-    for _ in range(3):
+def adapt(fn, protocol: str):
+    """Wrap a candidate so it receives the workload in its declared protocol and returns an ndarray."""
+    if protocol not in PROTOCOLS:
+        raise ValueError(f"unknown protocol {protocol!r}")
+    if protocol == "ndarray":
+        return lambda *args: np.asarray(fn(*args))
+    return lambda *args: np.asarray(fn(*(x.tolist() if isinstance(x, np.ndarray) else x for x in args)))
+
+
+def _time(fn, args, repeats: int, warmups: int = 3) -> float:
+    for _ in range(warmups):
         fn(*args)
     samples = []
     for _ in range(repeats):
@@ -89,27 +123,69 @@ def _time(fn, args, repeats: int) -> float:
     return median(samples)
 
 
-def benchmark(root: Path, candidate: str, rows: int = 1024, cols: int = 16, repeats: int = 15):
+def benchmark(root: Path, candidate: str, rows: int = 1024, cols: int = 16, repeats: int = 15, suite: str = DEFAULT_SUITE, protocol: str = "list", baselines: tuple[str, ...] = (), tasks: tuple[str, ...] | None = None):
+    """Parity-gated timing of the Python reference, optional baselines and the candidate.
+
+    The candidate must pass every public case of the suite. A baseline that fails verification is
+    reported as excluded rather than timed.
+    """
     if not (1 <= rows <= 100000 and 1 <= cols <= 512 and rows * cols <= 2_000_000 and 3 <= repeats <= 1000):
         raise ValueError("invalid benchmark size or repeats")
-    verification = verify(root, candidate)
+    verification = verify(root, candidate, suite=suite)
     if not verification["all_passed"]:
         raise ValueError("Benchmark refused: public acceptance cases failed")
-    ref, cand = load_reference(root), load_candidate(candidate, root)
-    contracts, _, hashes = load_corpus(root)
-    rng = np.random.default_rng(2718)
-    matrix = rng.normal(size=(rows, cols))
-    vector = rng.normal(size=rows)
-    weights = rng.normal(size=cols)
-    native_inputs = {"standardize": (matrix,), "minmax": (matrix,), "row_l2": (matrix,), "linear_scores": (matrix, weights, 0.25), "clip_vector": (vector, -0.5, 0.5), "moving_average": (vector, min(5, rows))}
+    ref, cand = load_reference(root, suite), load_candidate(candidate, root, suite)
+    contracts, _, hashes = load_corpus(root, suite)
+    baseline_modules = {}
+    excluded = {}
+    for name in baselines:
+        report = verify(root, name, suite=suite)
+        if report["all_passed"]:
+            baseline_modules[name] = load_candidate(name, root, suite)
+        else:
+            excluded[name] = f"failed {report['total'] - report['passed']}/{report['total']} public cases"
+    sizes = describe(suite, rows, cols)
     results = []
-    for task, args in native_inputs.items():
-        py_fn, rust_fn = getattr(ref, task), getattr(cand, task)
-        def candidate_adapter(*original):
-            return np.asarray(rust_fn(*(x.tolist() if isinstance(x, np.ndarray) else x for x in original)))
-        passed, reason, error = compare(candidate_adapter(*args), py_fn(*args), contracts[task])
+    for task, args in workloads(suite, rows, cols).items():
+        if tasks and task not in tasks:
+            continue
+        py_fn, cand_fn = getattr(ref, task), adapt(getattr(cand, task), protocol)
+        expected = py_fn(*args)
+        passed, reason, error = compare(cand_fn(*args), expected, contracts[task])
         if not passed:
             raise ValueError(f"Benchmark workload parity failed: {task}: {reason}")
-        py_ms, candidate_ms = _time(py_fn, args, repeats), _time(candidate_adapter, args, repeats)
-        results.append({"task": task, "python_median_ms": py_ms, "candidate_median_ms": candidate_ms, "speedup": py_ms / candidate_ms if candidate_ms else None, "max_abs_error": error})
-    return {"candidate": candidate, "measurement": "Python ndarray -> candidate list protocol -> ndarray, including both conversions; NumPy receives ndarray directly; wall time, single process, warmups=3; not kernel-only", "rows": rows, "cols": cols, "repeats": repeats, "seed": 2718, "environment": {"python": sys.version, "numpy": np.__version__, "platform": platform.platform(), "processor": platform.processor()}, "corpus_hashes": hashes, "results": results}
+        py_ms, candidate_ms = _time(py_fn, args, repeats), _time(cand_fn, args, repeats)
+        entry = {"task": task, "size": sizes.get(task, sizes.get("matrix")), "python_median_ms": py_ms, "candidate_median_ms": candidate_ms, "speedup": py_ms / candidate_ms if candidate_ms else None, "max_abs_error": error, "baselines": {}}
+        for name, module in baseline_modules.items():
+            fn = getattr(module, task, None)
+            if not callable(fn):
+                entry["baselines"][name] = {"status": "missing function"}
+                continue
+            fn = adapt(fn, "ndarray")
+            ok, why, _ = compare(fn(*args), expected, contracts[task])
+            if not ok:
+                entry["baselines"][name] = {"status": f"workload parity failed: {why}"}
+                continue
+            ms = _time(fn, args, repeats)
+            entry["baselines"][name] = {"status": "ok", "median_ms": ms, "speedup": py_ms / ms if ms else None}
+        results.append(entry)
+    return {
+        "suite": suite,
+        "candidate": candidate,
+        "protocol": protocol,
+        "measurement": f"wall time of one call, median of {repeats} after 3 warmups, single process; protocol '{protocol}' "
+        + ("passes NumPy arrays directly" if protocol == "ndarray" else "converts arrays to Python lists before the call (conversion included)")
+        + "; Python reference and baselines receive NumPy arrays",
+        "rows": rows,
+        "cols": cols,
+        "repeats": repeats,
+        "seed": 2718,
+        "excluded_baselines": excluded,
+        "environment": environment(),
+        "corpus_hashes": hashes,
+        "results": results,
+    }
+
+
+def environment() -> dict:
+    return {"python": sys.version, "numpy": np.__version__, "platform": platform.platform(), "processor": platform.processor(), "machine": platform.machine()}

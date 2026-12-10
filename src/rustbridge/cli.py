@@ -4,14 +4,25 @@ from pathlib import Path
 import sys
 
 from .analyze import analyze
+from .decide import decide, to_markdown
+from .fuzz import fuzz
 from .eval import benchmark, load_corpus, verify
-from .integrity import check
+from .integrity import DEFAULT_SUITE, SUITES, check
+
+
+def _size(text: str) -> tuple[int, int]:
+    try:
+        rows, cols = (int(v) for v in text.lower().split("x"))
+    except ValueError:
+        raise ValueError(f"invalid --size {text!r}; expected ROWSxCOLS like 1024x16") from None
+    return rows, cols
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="rustbridge")
     parser.add_argument("--root", type=Path, default=Path.cwd(), help="Repository root containing benchmarks/")
     parser.add_argument("--output", type=Path, help="Write JSON report to this path")
+    parser.add_argument("--suite", default=DEFAULT_SUITE, choices=list(SUITES), help="Frozen benchmark suite")
     sub = parser.add_subparsers(dest="command", required=True)
     inv = sub.add_parser("analyze", help="Static AST inventory; does not execute source")
     inv.add_argument("path", type=Path)
@@ -26,19 +37,46 @@ def main(argv=None):
     bench.add_argument("--rows", type=int, default=1024)
     bench.add_argument("--cols", type=int, default=16)
     bench.add_argument("--repeats", type=int, default=15)
+    bench.add_argument("--protocol", choices=["list", "ndarray"], default="list", help="How the candidate receives arrays")
+    bench.add_argument("--baseline", action="append", default=[], help="Extra implementation to time (module or .py path); repeatable")
+    fz = sub.add_parser("fuzz", help="Property-based differential testing against the reference")
+    fz.add_argument("--candidate", required=True)
+    fz.add_argument("--task")
+    fz.add_argument("--examples", type=int, default=200)
+    fz.add_argument("--protocol", choices=["list", "ndarray"], default="list")
+    fz.add_argument("--valid-only", action="store_true", help="Do not generate out-of-contract inputs")
+    dec = sub.add_parser("decide", help="Verify + fuzz + benchmark, then a migrate/keep verdict per task")
+    dec.add_argument("--candidate", required=True)
+    dec.add_argument("--protocol", choices=["list", "ndarray"], default="list")
+    dec.add_argument("--baseline", action="append", default=[])
+    dec.add_argument("--examples", type=int, default=200)
+    dec.add_argument("--rows", type=int, default=1024)
+    dec.add_argument("--cols", type=int, default=16)
+    dec.add_argument("--repeats", type=int, default=15)
+    dec.add_argument("--min-gain", type=float, default=1.5)
+    dec.add_argument("--size", action="append", default=[], help="Benchmark size ROWSxCOLS; repeatable (default: --rows x --cols)")
+    dec.add_argument("--markdown", type=Path, help="Also write a Markdown report to this path")
     args = parser.parse_args(argv)
     try:
         if args.command == "analyze":
             result = analyze(args.path)
         elif args.command == "check-integrity":
-            result = {"ok": True, "hashes": check(args.root)}
+            result = {"ok": True, "suite": args.suite, "hashes": check(args.root, args.suite)}
         elif args.command == "tasks":
-            tasks, cases, _ = load_corpus(args.root)
+            tasks, cases, _ = load_corpus(args.root, args.suite)
             result = {"tasks": list(tasks.values()), "case_count": len(cases)}
         elif args.command == "verify":
-            result = verify(args.root, args.candidate, args.split, args.task)
+            result = verify(args.root, args.candidate, args.split, args.task, args.suite)
+        elif args.command == "fuzz":
+            result = fuzz(args.root, args.candidate, args.suite, args.task, args.examples, args.protocol, not args.valid_only)
+        elif args.command == "decide":
+            sizes = tuple(_size(s) for s in args.size) or None
+            result = decide(args.root, args.candidate, args.suite, args.protocol, tuple(args.baseline), args.examples, args.rows, args.cols, args.repeats, args.min_gain, sizes)
+            if args.markdown:
+                args.markdown.parent.mkdir(parents=True, exist_ok=True)
+                args.markdown.write_text(to_markdown(result), encoding="utf-8")
         else:
-            result = benchmark(args.root, args.candidate, args.rows, args.cols, args.repeats)
+            result = benchmark(args.root, args.candidate, args.rows, args.cols, args.repeats, args.suite, args.protocol, tuple(args.baseline))
         text = json.dumps(result, indent=2, allow_nan=False) + "\n"
         if args.output:
             args.output.parent.mkdir(parents=True, exist_ok=True)
