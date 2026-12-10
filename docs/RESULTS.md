@@ -83,6 +83,29 @@ methodology step (see "Next").
   equivalence. Numba timings exclude JIT compilation (warm calls, on-disk cache).
 - One machine, `windows-gnu` toolchain, no memory measurements, in-process execution without timeouts.
 
+## Bring-your-own-function run: `examples/byof` (same day)
+
+A user-style suite generated from a contract file (`contract freeze`: 54 cases). Codex wrote the Rust port
+(`signal_features_rs`) from the reference and the contract only. RustBridge then checked it independently:
+54/54 fixed cases and 1,250 generated inputs per function on both protocols, 0 failures (max error 0 on
+detect_peaks and haversine_km, 4.5e-13 on knn_mean_distance). Verdicts with the Numba baseline (ndarray protocol,
+median of 10):
+
+| Function | Python ms / Numba ms / Rust ms @1024x16 | Python ms / Numba ms / Rust ms @16384x64 | Verdict |
+|---|---|---|---|
+| detect_peaks (sequential scan) | 2.57 / 0.052 / 0.080 | 171.5 / 5.20 / 9.99 | PREFER_NUMBA |
+| haversine_km (vectorized NumPy) | 0.69 / 0.71 / 0.64 | 109.0 / 47.5 / 62.2 | DEPENDS_ON_SIZE (keep Python, then Numba) |
+| knn_mean_distance (O(n^2 d)) | 32.2 / 15.3 / 6.46 | 298.8 / 132.5 / 89.3 | DEPENDS_ON_SIZE (Rust 2.4x Numba, then 1.48x) |
+
+The first run of this comparison said `MIGRATE_RUST` for knn_mean_distance (Rust 3.2x Numba). Reading the kernels
+showed why: the Rust candidate selects the k smallest distances in linear time, while the Numba baseline sorted every
+row. With the same algorithm in Numba (`np.partition`) the lead fell to 2.4x and 1.48x. Same lesson as the loops
+suite: an unfair baseline produces a false migration verdict, and the harness cannot detect that by itself. Baselines
+need the same algorithm, not just the same answer.
+
+The Rust crate copies inputs into Rust-owned buffers before releasing the GIL (reported by Codex), which likely
+explains part of its gap to Numba on detect_peaks.
+
 ## Next
 
 1. Repeated benchmark runs with confidence intervals; treat threshold-straddling results as ties.

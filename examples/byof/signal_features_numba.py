@@ -83,16 +83,20 @@ def _knn(p, k):
         raise ValueError("points: values must be finite with abs <= 1e3")
     n, d = p.shape
     out = np.empty(n)
-    dist = np.empty(n)
+    dist = np.empty(n - 1)
     for i in range(n):
+        m = 0
         for j in range(n):
+            if j == i:
+                continue
             s = 0.0
             for c in range(d):
                 t = p[j, c] - p[i, c]
                 s += t * t
-            dist[j] = math.sqrt(s)
-        dist[i] = np.inf
-        out[i] = np.sort(dist)[:k].sum() / k
+            dist[m] = math.sqrt(s)
+            m += 1
+        # Linear-time selection of the k smallest (like the Rust candidate), not a full sort.
+        out[i] = np.partition(dist, k - 1)[:k].sum() / k
     return out
 
 
