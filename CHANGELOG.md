@@ -1,5 +1,62 @@
 # Changelog
 
+## 0.2.0 (unreleased): trustworthy measurements and verdicts
+
+**Process isolation**
+- Candidates and baselines run in worker processes (`python -m rustbridge.worker`) by default (`--isolation process`,
+  `--timeout` seconds per call, default 60). A segfault, abort, `os._exit` or hang is reported as a `crash` or
+  `timeout` failure with the input that caused it (REJECT with reason) instead of killing or freezing the harness.
+  Arrays cross the process boundary with their exact layout (strides, byte order, Fortran/strided views,
+  writeability), and input mutation is checked inside the worker. `--isolation inprocess` keeps the 0.1 behaviour.
+  The Python reference (the oracle) runs in-process for verification and fuzzing; for timing it runs in worker
+  processes like everything else. Isolation is robustness, not a security sandbox.
+
+**Uncertainty-aware benchmarking (`verdict-rules/3`)**
+- Each implementation is timed in `--rounds` rounds (default 5), each in a fresh process, with the order of
+  implementations rotated per round. Calls shorter than 2 ms are timed in batches (like `timeit`).
+- Speedups are ratios of medians with 95% hierarchical-bootstrap intervals (rounds, then calls within rounds).
+- New verdict `INSUFFICIENT_EVIDENCE` when an interval that decides the verdict contains `--min-gain`.
+  `combine` across sizes: REJECT if any size rejects; INSUFFICIENT_EVIDENCE when the conclusive sizes agree and the
+  rest are inconclusive.
+- Every rule is listed in the JSON and Markdown reports; reports carry a stable `outcome` class per verdict and a
+  `summary` count.
+
+**Beyond warm speed**
+- Cold start per task in a fresh process with an empty Numba cache (`--cold-runs`, default 1): import time and the
+  first call, including JIT compilation. Peak memory: peak RSS increase during the first (cold) and second (warm) call
+  (exact on Linux and Windows, a lower bound on macOS). Reported, not scored; when the warm verdict is a tie with a
+  baseline and the candidate starts at least `min_gain` times faster, the reason says so.
+
+**Verdict label**
+- The winning verdict is named after the candidate, `MIGRATE_<candidate>` (`--label` to choose, e.g. `--label rust`
+  gives `MIGRATE_RUST`). Same meaning as `MIGRATE_RUST` in `verdict-rules/2`.
+
+**Contracts**
+- Integer arrays: `kind = "vector"`/`"matrix"` with `dtype = "int"` (bounds may be dim expressions such as
+  `"n-1"`, `strict_type` rejects float/bool arrays).
+- Multiple outputs: `outputs = N` for functions returning a tuple; compared output by output.
+- `[suite] depends = [...]`: local files the reference imports, hashed with it; the reference's folder is importable.
+- Integer outputs are compared exactly (no float64 round trip) and a float output where the reference returns
+  integers fails.
+
+**Fixes from an independent Codex review of 0.1.0** (triage in docs/RESULTS.md)
+- Baselines are gated per task: a baseline wrong on one function is no longer dropped for all functions (which could
+  produce a false `MIGRATE` verdict for the others).
+- `--min-gain nan` (or inf) is rejected.
+- Freeze and fuzz check that the reference does not modify its inputs; the benchmark gives every implementation its
+  own copy of the workload.
+- Freeze fails when no generated input survives the JSON round trip, and rejects non-finite or non-numeric reference
+  outputs; it reports how many inputs the round trip dropped.
+- Contract validation: booleans must be TOML booleans, `skip_invalid` a list, `bench` values inside the declared
+  range, dim expressions not below `min` at the dim's minimum.
+- Generators no longer fail on dims that allow size 0.
+- Fuzz reports qualify dtype/layout coverage by protocol (lists carry neither).
+- `decide --strict` exits with status 1 unless every verdict is `MIGRATE_<candidate>`.
+- The out-of-contract fuzzing budget of contract suites is split over the violation kinds (at least 5 each), so a
+  rare kind is not left to chance.
+
+**CI**: Windows (MSVC) and macOS jobs (tests, plus building and verifying the PyO3 extensions).
+
 ## 0.1.0 (2026-12-10): first public preview
 
 - `rustbridge verify`: frozen fixed cases with SHA-256 integrity checks (`core-v1`: 42 cases, `loops-v1`: 41 cases).
