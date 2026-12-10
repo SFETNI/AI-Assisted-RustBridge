@@ -4,13 +4,15 @@ Each phase is gated by evidence, not by elapsed time. The 12-week roadmap is asp
 
 | Phase | Deliverable | Acceptance gate |
 |---|---|---|
-| P0 (current) | Reproducible starter | Python tests, immutable corpus, native release build, 42/42 public cases, one timing report; native build not yet verified |
+| P0 (done 2026-12-10, local) | Reproducible starter | Python tests, immutable corpus, native release build, 42/42 public cases, one timing report; native build not yet verified |
 | P1 | General migration contracts and isolated candidate runner | Typed plan validation, explicit unsupported outcomes, per-run subprocess timeouts, tests against wrong implementations; trusted candidates only until robust isolation |
-| P2 | NumPy → ndarray/rust-numpy | 2D float64 arrays, shape/stride/layout, non-contiguous views, explicit copy policy, no claims of zero-copy without measurement |
-| P3 | Numerical verification | Hypothesis/property tests, randomized inputs, cancellation/near-zero/large/small values, per-operation error budgets, NaN/Inf policy; independent challenge generation |
+| P2 (largely done locally: `examples/native_nd`) | NumPy → ndarray/rust-numpy | 2D float64 arrays, shape/stride/layout, non-contiguous views, explicit copy policy, no claims of zero-copy without measurement |
+| P3 (in progress: `rustbridge fuzz`, `decide`) | Numerical verification | Hypothesis/property tests, randomized inputs, cancellation/near-zero/large/small values, per-operation error budgets, NaN/Inf policy; independent challenge generation |
 | P4 | Focused data/ML migration | Feature engineering and small inference paths; evaluate Polars and ONNX Runtime alternatives before attempting training migration |
 | P5 | Skill evaluation | Preregister baseline vs skill vs verification ablations; held-out tasks, repeated trials, fixed budget, independent test runner |
 | P6 | Public alpha | Clean-install CI on Linux/macOS/Windows, dependency locks and notices, documentation, examples, contributor workflow, tested packaging |
+
+Status 2026-12-10: see [RESULTS.md](RESULTS.md) for the first local evaluation (fuzzing, Numba baseline, multi-size verdicts). Remaining items below are still open unless noted.
 
 ## Next tickets, in order
 

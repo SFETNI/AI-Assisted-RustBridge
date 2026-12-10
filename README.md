@@ -20,7 +20,7 @@ rustbridge --suite loops-v1 --output runs/decision.json decide \
 1. **Fixed cases**: frozen public acceptance cases (`verify`), hash-protected against edits.
 2. **Property-based fuzzing**: Hypothesis generates valid and out-of-contract inputs in C, Fortran and strided layouts, checks values against contract tolerances, exception parity and input mutation, and shrinks any failure to a minimal counterexample (`fuzz`).
 3. **Parity-gated benchmark**: Python reference vs verified baselines (e.g. Numba) vs candidate, at several sizes (`bench`).
-4. **Verdict per task**: `REJECT`, `KEEP_PYTHON`, `PREFER_<baseline>`, `MIGRATE_RUST`, or `DEPENDS_ON_SIZE`, using versioned rules (`verdict-rules/2`). Keeping Python is a valid, often correct, answer.
+4. **Verdict per task**: `REJECT`, `KEEP_PYTHON`, `PREFER_<baseline>`, `MIGRATE_RUST`, or `DEPENDS_ON_SIZE`, using versioned rules (`verdict-rules/2`). Keeping Python is a valid, often correct, answer. Baselines must pass the same fixed-case and fuzz gates as the candidate.
 
 ## Start here
 
@@ -69,7 +69,7 @@ Open the extracted repository in your terminal, initialize Git, and start one co
 | Suite | Tasks | Public cases |
 |---|---|---|
 | `core-v1` | standardize, minmax, row_l2, linear_scores, clip_vector, moving_average (vectorized NumPy) | 42 |
-| `loops-v1` | ewma, dtw_distance, tree_predict, rolling_max (explicit loops / recurrences) | 32 |
+| `loops-v1` (r2) | ewma, dtw_distance, tree_predict, rolling_max (explicit loops / recurrences) | 41 |
 
 | Candidate | What it is |
 |---|---|
