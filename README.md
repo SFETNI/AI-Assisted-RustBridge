@@ -1,9 +1,11 @@
-# RustBridge AI
+# AI-Assisted RustBridge
 
 **Verified Python-to-Rust migration for scientific computing and ML.**
 
 RustBridge is a local-first, agent-compatible engineering toolkit: identify migration candidates, define behavioral contracts, generate Rust with a coding agent, validate against frozen Python behavior, and benchmark the end-to-end migration. It is not a universal transpiler or an autonomous agent. Python remains the reference; Rust must earn its place through evidence.
 
+> Repository and distribution name: `ai-assisted-rustbridge`; the command and Python package are `rustbridge`. Not related to the `rustbridge` FFI library on PyPI and crates.io.
+>
 > Status: pre-alpha (0.1.0.dev0), validated locally only (Windows 11, Python 3.13, Rust 1.100 windows-gnu). Measured results and their limits are in [docs/RESULTS.md](docs/RESULTS.md). Nothing is published.
 
 ## What it does

@@ -3,9 +3,9 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "rustbridge-ai"
+name = "ai-assisted-rustbridge"
 version = "0.1.0.dev0"
-description = "Local-first, evidence-driven Python-to-Rust migration toolkit"
+description = "AI-assisted, evidence-driven Python-to-Rust migration decisions: verify, fuzz and benchmark a port before you migrate"
 requires-python = ">=3.11"
 dependencies = ["numpy>=1.26,<3", "hypothesis>=6.100,<7"]
 
