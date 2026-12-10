@@ -9,16 +9,25 @@ from numba import njit
 LIMIT = 1e6
 
 
+@njit(cache=True)
+def _all_bounded(flat):
+    # One compiled pass instead of NumPy temporaries (isfinite/abs/max), like the Rust candidate's validation.
+    for v in flat:
+        if not (abs(v) <= LIMIT):  # also false for NaN
+            return False
+    return True
+
+
 def _vector(x) -> np.ndarray:
     a = np.ascontiguousarray(x, dtype=np.float64)
-    if a.ndim != 1 or a.size == 0 or not np.isfinite(a).all() or np.abs(a).max() > LIMIT:
+    if a.ndim != 1 or a.size == 0 or not _all_bounded(a):
         raise ValueError("expected a nonempty finite vector with abs(x) <= 1e6")
     return a
 
 
 def _matrix(x) -> np.ndarray:
     a = np.ascontiguousarray(x, dtype=np.float64)
-    if a.ndim != 2 or a.size == 0 or not np.isfinite(a).all() or np.abs(a).max() > LIMIT:
+    if a.ndim != 2 or a.size == 0 or not _all_bounded(a.reshape(-1)):
         raise ValueError("expected a nonempty finite matrix with abs(x) <= 1e6")
     return a
 
