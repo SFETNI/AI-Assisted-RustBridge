@@ -17,16 +17,30 @@ def _to_protocol(args: tuple, protocol: str) -> tuple:
     return args
 
 
+class GeneratorDefect(RuntimeError):
+    """The input generator produced an example on the wrong side of the contract (a harness bug)."""
+
+
 def _snapshot(args: tuple) -> list:
-    return [np.array(a, copy=True) if isinstance(a, np.ndarray) else repr(a) for a in args]
+    """Everything a caller can observe about its arguments: values, shape, strides, dtype, writeability."""
+    snap = []
+    for a in args:
+        if isinstance(a, np.ndarray):
+            snap.append(("ndarray", np.array(a, copy=True), a.shape, a.strides, a.dtype, a.flags.writeable))
+        else:
+            snap.append(("object", repr(a)))
+    return snap
 
 
 def _unchanged(args: tuple, snapshot: list) -> bool:
     for a, s in zip(args, snapshot):
-        if isinstance(a, np.ndarray):
-            if a.shape != s.shape or not np.array_equal(a, s, equal_nan=True):
+        if s[0] == "ndarray":
+            _, values, shape, strides, dtype, writeable = s
+            if (a.shape, a.strides, a.dtype, a.flags.writeable) != (shape, strides, dtype, writeable):
                 return False
-        elif repr(a) != s:
+            if not np.array_equal(a, values, equal_nan=True):
+                return False
+        elif repr(a) != s[1]:
             return False
     return True
 
@@ -40,17 +54,20 @@ def _outcome(fn, args: tuple):
         return "error", f"{type(exc).__name__}: {exc}"
 
 
-def check_example(ref_fn, cand_fn, args: tuple, contract: dict, protocol: str) -> tuple[bool, str, float | None]:
+def check_example(ref_fn, cand_fn, args: tuple, contract: dict, protocol: str, expect_invalid: bool | None = None) -> tuple[bool, str, float | None]:
     ref_args = tuple(np.array(a, copy=True) if isinstance(a, np.ndarray) else a for a in args)
     ref_kind, expected = _outcome(ref_fn, ref_args)
     if ref_kind == "error":
-        return True, f"generator produced input the reference cannot handle: {expected}", None
+        raise GeneratorDefect(f"reference raised a non-ValueError exception: {expected}")
+    if expect_invalid is True and ref_kind != "ValueError":
+        raise GeneratorDefect("an 'invalid' example was accepted by the reference")
+    if expect_invalid is False and ref_kind != "ok":
+        raise GeneratorDefect(f"a 'valid' example was rejected by the reference: {expected}")
     cand_args = _to_protocol(args, protocol)
-    snapshot = _snapshot(cand_args) if protocol == "ndarray" else repr(cand_args)
+    snapshot = _snapshot(cand_args)
     cand_kind, actual = _outcome(cand_fn, cand_args)
-    mutated = not _unchanged(cand_args, snapshot) if protocol == "ndarray" else repr(cand_args) != snapshot
-    if mutated:
-        return False, "input mutation", None
+    if not _unchanged(cand_args, snapshot):
+        return False, "input mutation (values, shape, strides, dtype or writeability changed)", None
     if ref_kind == "ValueError":
         if cand_kind == "ValueError":
             return True, "both raised ValueError", None
@@ -68,23 +85,24 @@ def _describe(args: tuple) -> list:
             layout = "C" if a.flags.c_contiguous else "F" if a.flags.f_contiguous else "strided"
             out.append({"dtype": str(a.dtype), "shape": list(a.shape), "layout": layout, "values": a.tolist()})
         else:
-            out.append(a)
+            out.append(a.item() if isinstance(a, np.generic) else a if isinstance(a, (int, float, str, bool, type(None))) else repr(a))
     return out
 
 
-def _run_phase(ref_fn, cand_fn, inputs, contract: dict, protocol: str, budget: int, stats: dict, failure: dict) -> bool:
+def _run_phase(ref_fn, cand_fn, inputs, contract: dict, protocol: str, budget: int, stats: dict, failure: dict, invalid: bool) -> bool:
     @settings(max_examples=budget, deadline=None, database=None, derandomize=True, suppress_health_check=list(HealthCheck), print_blob=False)
     @given(inputs)
     def prop(args):
         stats["examples"] += 1
-        ok, reason, error = check_example(ref_fn, cand_fn, args, contract, protocol)
+        before = _describe(args)  # the input as supplied, before the candidate can touch it
+        ok, reason, error = check_example(ref_fn, cand_fn, args, contract, protocol, invalid)
         if reason.startswith("both raised"):
             stats["invalid"] += 1
         if error is not None:
             stats["max_abs_error"] = max(stats["max_abs_error"], error)
         if not ok:
             failure.clear()
-            failure.update({"reason": reason, "max_abs_error": error, "args": _describe(args)})
+            failure.update({"reason": reason, "max_abs_error": error, "args": before})
             raise AssertionError(reason)
 
     try:
@@ -117,7 +135,7 @@ def fuzz(root: Path, candidate: str, suite: str = DEFAULT_SUITE, task: str | Non
         phases = [("valid", examples)] + ([("invalid", max(20, examples // 4))] if invalid else [])
         passed = True
         for phase, budget in phases:
-            if not _run_phase(getattr(ref, name), cand_fn, strategy(name, phase == "invalid"), contracts[name], protocol, budget, stats, failure):
+            if not _run_phase(getattr(ref, name), cand_fn, strategy(name, phase == "invalid"), contracts[name], protocol, budget, stats, failure, phase == "invalid"):
                 failure["phase"] = phase
                 passed = False
                 break

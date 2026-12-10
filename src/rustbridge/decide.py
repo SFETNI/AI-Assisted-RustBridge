@@ -58,13 +58,23 @@ def decide(root: Path, candidate: str, suite: str = DEFAULT_SUITE, protocol: str
     gate = "" if fixed["all_passed"] else "not timed: the benchmark only runs when every public case of the suite passes"
     # Only tasks that also survive fuzzing are timed; a failed task is rejected anyway.
     ok_tasks = tuple(r["task"] for r in fuzzed["results"] if r["passed"])
+    # Baselines must clear the same fuzz gate as the candidate before they can influence a verdict.
+    gated: list[str] = []
+    excluded: dict[str, str] = {}
+    for name in baselines:
+        report = fuzz(root, name, suite=suite, examples=examples, protocol="ndarray")
+        failed = [r["task"] for r in report["results"] if not r["passed"]]
+        if failed:
+            excluded[name] = f"failed fuzzing on {', '.join(failed)}"
+        else:
+            gated.append(name)
     for r, c in sizes:
         label = f"{r}x{c}"
         if gate or not ok_tasks:
             timings.append((label, None, gate))
             continue
         try:
-            timings.append((label, benchmark(root, candidate, r, c, repeats, suite, protocol, baselines, ok_tasks), ""))
+            timings.append((label, benchmark(root, candidate, r, c, repeats, suite, protocol, tuple(gated), ok_tasks), ""))
         except ValueError as exc:
             timings.append((label, None, str(exc)))
     tasks = sorted({r["task"] for r in fixed["results"]}, key=[r["task"] for r in fuzzed["results"]].index)
@@ -106,7 +116,7 @@ def decide(root: Path, candidate: str, suite: str = DEFAULT_SUITE, protocol: str
         "min_gain": min_gain,
         "decisions": decisions,
         "benchmark_measurement": first["measurement"] if first else None,
-        "excluded_baselines": first["excluded_baselines"] if first else {},
+        "excluded_baselines": {**excluded, **(first["excluded_baselines"] if first else {})},
         "environment": environment(),
         "corpus_hashes": fixed["corpus_hashes"],
     }

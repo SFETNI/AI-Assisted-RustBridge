@@ -99,7 +99,7 @@ def test_fuzz_detects_in_place_mutation(monkeypatch):
     monkeypatch.setitem(sys.modules, "mutator", module("mutator", rolling_max=rolling_max))
     result = fuzz(ROOT, "mutator", suite="loops-v1", task="rolling_max", examples=50, protocol="ndarray", invalid=False)["results"][0]
     assert not result["passed"]
-    assert result["counterexample"]["reason"] == "input mutation"
+    assert result["counterexample"]["reason"].startswith("input mutation")
 
 
 def test_fuzz_exercises_strided_layouts(monkeypatch):
@@ -181,3 +181,84 @@ def test_decide_multiple_sizes_cli(tmp_path):
     assert report["sizes"] == ["8x2", "16x2"]
     assert all(len(d["by_size"]) == 2 for d in report["decisions"])
     assert main(argv[:-2] + ["--size", "bad"]) == 2
+
+
+# --- regressions from the independent Codex review (2026-12-10) ---------------------------------
+
+
+def test_fuzz_rejects_coerced_window_types(monkeypatch):
+    ref = load_reference(ROOT, "loops-v1")
+    lenient = module("lenient_window", rolling_max=lambda x, window: ref.rolling_max(x, int(window)))
+    monkeypatch.setitem(sys.modules, "lenient_window", lenient)
+    result = fuzz(ROOT, "lenient_window", suite="loops-v1", task="rolling_max", examples=100)["results"][0]
+    assert not result["passed"] and result["counterexample"]["phase"] == "invalid"
+
+
+def test_fuzz_rejects_ignored_dtw_length_limit(monkeypatch):
+    ref = load_reference(ROOT, "loops-v1")
+
+    def dtw_distance(a, b):
+        if len(a) > 2000 or len(b) > 2000:
+            return 0.0
+        return ref.dtw_distance(a, b)
+
+    monkeypatch.setitem(sys.modules, "no_limit", module("no_limit", dtw_distance=dtw_distance))
+    result = fuzz(ROOT, "no_limit", suite="loops-v1", task="dtw_distance", examples=100)["results"][0]
+    assert not result["passed"]
+
+
+def test_fuzz_rejects_malformed_trees_accepted(monkeypatch):
+    ref = load_reference(ROOT, "loops-v1")
+
+    def tree_predict(x, feature, threshold, left, right, value):
+        try:
+            return ref.tree_predict(x, feature, threshold, left, right, value)
+        except ValueError:
+            return np.zeros(np.asarray(x).shape[0] if np.ndim(x) == 2 else 1)
+
+    monkeypatch.setitem(sys.modules, "lax_tree", module("lax_tree", tree_predict=tree_predict))
+    result = fuzz(ROOT, "lax_tree", suite="loops-v1", task="tree_predict", examples=100)["results"][0]
+    assert not result["passed"]
+
+
+def test_fuzz_detects_writeability_change_and_reports_pristine_input(monkeypatch):
+    ref = load_reference(ROOT, "loops-v1")
+
+    def freeze(x, window):
+        out = ref.rolling_max(x, window)
+        if isinstance(x, np.ndarray):
+            x.setflags(write=False)
+        return out
+
+    def scribble(x, window):
+        out = ref.rolling_max(x, window)
+        if isinstance(x, np.ndarray) and x.flags.writeable:
+            x[...] = 123.0
+        return out
+
+    monkeypatch.setitem(sys.modules, "freezer", module("freezer", rolling_max=freeze))
+    monkeypatch.setitem(sys.modules, "scribbler", module("scribbler", rolling_max=scribble))
+    frozen = fuzz(ROOT, "freezer", suite="loops-v1", task="rolling_max", examples=30, protocol="ndarray", invalid=False)["results"][0]
+    assert not frozen["passed"] and frozen["counterexample"]["reason"].startswith("input mutation")
+    scribbled = fuzz(ROOT, "scribbler", suite="loops-v1", task="rolling_max", examples=30, protocol="ndarray", invalid=False)["results"][0]
+    assert 123.0 not in scribbled["counterexample"]["args"][0]["values"]
+
+
+def test_invalid_generators_are_rejected_by_reference():
+    # check_example raises GeneratorDefect if an "invalid" example is accepted; the reference self-test runs that path.
+    for suite in ("core-v1", "loops-v1"):
+        assert fuzz(ROOT, "reference", suite=suite, examples=40)["all_passed"]
+
+
+def test_decide_excludes_baseline_that_fails_fuzzing(monkeypatch):
+    ref = load_reference(ROOT, "loops-v1")
+
+    def rolling_max(x, window):
+        out = ref.rolling_max(x, window)
+        return out + 1.0 if window == 7 else out
+
+    sneaky = module("sneaky_baseline", ewma=ref.ewma, dtw_distance=ref.dtw_distance, tree_predict=ref.tree_predict, rolling_max=rolling_max)
+    monkeypatch.setitem(sys.modules, "sneaky_baseline", sneaky)
+    report = decide(ROOT, "reference", suite="loops-v1", baselines=("sneaky_baseline",), examples=200, rows=16, cols=2, repeats=3)
+    assert "sneaky_baseline" in report["excluded_baselines"]
+    assert all("sneaky_baseline" not in (p["timing"] or {}).get("baselines", {}) for d in report["decisions"] for p in d["by_size"])
