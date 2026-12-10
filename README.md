@@ -4,7 +4,23 @@
 
 RustBridge is a local-first, agent-compatible engineering toolkit: identify migration candidates, define behavioral contracts, generate Rust with a coding agent, validate against frozen Python behavior, and benchmark the end-to-end migration. It is not a universal transpiler or an autonomous agent. Python remains the reference; Rust must earn its place through evidence.
 
-> Status: pre-alpha starter (0.1.0.dev0). The Python harness is tested; the Rust/PyO3 example must be compiled and verified on a machine with Rust installed. No claimed Rust speedup, adoption, or published benchmark result.
+> Status: pre-alpha (0.1.0.dev0), validated locally only (Windows 11, Python 3.13, Rust 1.100 windows-gnu). Measured results and their limits are in [docs/RESULTS.md](docs/RESULTS.md). Nothing is published.
+
+## What it does
+
+Given a Python reference function and a candidate implementation (Rust via PyO3, or anything importable), RustBridge answers one question with evidence: **should this function be migrated?**
+
+```bash
+rustbridge --suite loops-v1 --output runs/decision.json decide \
+    --candidate rustbridge_nd --protocol ndarray \
+    --baseline examples/baselines/numba_loops.py \
+    --size 1024x16 --size 16384x64 --markdown runs/decision.md
+```
+
+1. **Fixed cases**: frozen public acceptance cases (`verify`), hash-protected against edits.
+2. **Property-based fuzzing**: Hypothesis generates valid and out-of-contract inputs in C, Fortran and strided layouts, checks values against contract tolerances, exception parity and input mutation, and shrinks any failure to a minimal counterexample (`fuzz`).
+3. **Parity-gated benchmark**: Python reference vs verified baselines (e.g. Numba) vs candidate, at several sizes (`bench`).
+4. **Verdict per task**: `REJECT`, `KEEP_PYTHON`, `PREFER_<baseline>`, `MIGRATE_RUST`, or `DEPENDS_ON_SIZE`, using versioned rules (`verdict-rules/2`). Keeping Python is a valid, often correct, answer.
 
 ## Start here
 
@@ -48,16 +64,32 @@ This produces an AST inventory, not a migration plan or a proof of compatibility
 
 Open the extracted repository in your terminal, initialize Git, and start one coding agent. Paste `prompts/01-local-baseline.md` into the agent. Both `AGENTS.md` and `CLAUDE.md` point to the same engineering policy. Agent skills are materialized in `.agents/skills/` and `.claude/skills/`, synchronized from `skills/` by `python scripts/sync_skills.py`. Use only one agent as the writer at a time; a second agent can independently review the diff using `prompts/02-independent-review.md`.
 
+## Suites and candidates
+
+| Suite | Tasks | Public cases |
+|---|---|---|
+| `core-v1` | standardize, minmax, row_l2, linear_scores, clip_vector, moving_average (vectorized NumPy) | 42 |
+| `loops-v1` | ewma, dtw_distance, tree_predict, rolling_max (explicit loops / recurrences) | 32 |
+
+| Candidate | What it is |
+|---|---|
+| `examples/native` (`rustbridge_native`) | Starter crate: safe `Vec<Vec<f64>>` kernels, list protocol, core-v1 only |
+| `examples/native_nd` (`rustbridge_nd`) | Written by Codex from a spec: PyO3 + `numpy` crate, reads NumPy arrays without list conversion (strided views included), all 10 tasks, GIL released in loops |
+| `examples/baselines/numba_loops.py` | Numba `@njit` baseline for loops-v1 (`pip install -e '.[baselines]'`) |
+
+Build a native candidate with `maturin develop --release` from its folder (see [docs/WINDOWS.md](docs/WINDOWS.md) for a no-admin Windows toolchain).
+
 ## What is implemented?
 
 | Component | Status |
 |---|---|
 | CLI, AST inventory, frozen fixture integrity, verification, report output | Implemented and Python-tested |
 | Public benchmark corpus | 6 tasks, 42 cases (18 dev / 24 public challenge) |
-| End-to-end timing harness | Implemented; Python smoke test only |
-| Reference Rust core and PyO3 wrapper | Source provided; native build unverified in packaging environment |
+| End-to-end timing harness | Implemented; list and ndarray protocols; verified baselines; parity gate |
+| Property-based fuzzing (`fuzz`) and verdicts (`decide`) | Implemented and tested |
+| Rust candidates | `rustbridge_native` (starter) and `rustbridge_nd` (zero-copy reads) built and verified locally |
 | Rules, migration contracts, reusable skills and mappings | Starter knowledge base, not comprehensive |
-| CI | Workflow supplied, not run on GitHub |
+| CI | Workflow supplied, not run (no GitHub work until local validation is complete) |
 | LLM API / autonomous agent / repository-wide migration | Intentionally deferred |
 
 ## Architecture
