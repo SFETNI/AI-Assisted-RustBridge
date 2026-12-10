@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "domain": "JSON lists of finite float64-compatible numbers with absolute value <= 1e6; nonempty rectangular matrices; integer windows; selected invalid inputs only",
+  "tasks": [
+    {"id":"standardize","description":"Column-wise population standardization; constant columns become zero","atol":1e-10,"rtol":1e-9,"strategy":"pyo3"},
+    {"id":"minmax","description":"Column-wise min-max scaling; constant columns become zero","atol":1e-10,"rtol":1e-9,"strategy":"pyo3"},
+    {"id":"row_l2","description":"Normalize each row by L2 norm; zero rows unchanged","atol":1e-10,"rtol":1e-9,"strategy":"pyo3"},
+    {"id":"linear_scores","description":"Matrix-vector product plus scalar bias","atol":1e-9,"rtol":1e-9,"strategy":"pyo3"},
+    {"id":"clip_vector","description":"Clip a vector to inclusive ordered bounds","atol":0.0,"rtol":0.0,"strategy":"pyo3"},
+    {"id":"moving_average","description":"Valid rolling mean without padding","atol":1e-10,"rtol":1e-9,"strategy":"pyo3"}
+  ]
+}

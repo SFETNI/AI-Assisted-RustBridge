@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "note": "Candidate ecosystems, not drop-in API equivalents or supported migrations. Review version-matched docs, licenses and behavior.",
+  "entries": [
+    {"source":"numpy","targets":["ndarray","rust-numpy"],"priority":"next","status":"planned"},
+    {"source":"pandas","targets":["polars","arrow"],"priority":"later","status":"planned"},
+    {"source":"scipy","targets":["nalgebra","statrs","faer"],"priority":"later","status":"research"},
+    {"source":"scikit-learn","targets":["linfa","ort","native inference kernels"],"priority":"later","status":"research"},
+    {"source":"pytorch","targets":["burn","candle","ort"],"priority":"later","status":"research"},
+    {"source":"python native extensions","targets":["pyo3","maturin"],"priority":"now","status":"pilot source"}
+  ]
+}

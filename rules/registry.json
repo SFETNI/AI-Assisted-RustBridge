@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "rules": [
+    {"id":"SEM-001","requirement":"Preserve observable behavior on the declared contract","enforcement":"verify; additional independent tests needed","status":"partial"},
+    {"id":"NUM-001","requirement":"Use task-specific numeric tolerances; never widen to pass","enforcement":"verify + corpus integrity","status":"implemented"},
+    {"id":"NUM-002","requirement":"Preserve output shape and axis semantics","enforcement":"verify shape + fixture checks","status":"partial"},
+    {"id":"MUT-001","requirement":"Do not mutate inputs unless the contract allows it","enforcement":"verify post-call input comparison","status":"partial"},
+    {"id":"MEM-001","requirement":"Avoid unnecessary clones and conversions; measure overhead","enforcement":"review and end-to-end timing","status":"partial"},
+    {"id":"SAFE-001","requirement":"No unauthorized unsafe or panic for valid contracted inputs","enforcement":"forbid unsafe in example + review + compiler","status":"partial"},
+    {"id":"ERR-001","requirement":"Preserve contracted invalid-input error behavior","enforcement":"selected ValueError cases","status":"partial"},
+    {"id":"DEP-001","requirement":"Use reviewed compatible dependencies; record versions and licenses","enforcement":"human review; audit planned","status":"planned"},
+    {"id":"TEST-001","requirement":"Never modify frozen tests, contracts or oracle to pass","enforcement":"hash check and reviewed Git diff","status":"partial"},
+    {"id":"PERF-001","requirement":"Benchmark correct candidates; report conversion overhead and regressions","enforcement":"bench parity gate + report","status":"implemented"},
+    {"id":"DOC-001","requirement":"Declare unsupported functionality and abstentions","enforcement":"human review; structured plan planned","status":"planned"},
+    {"id":"PROV-001","requirement":"Record code/corpus/toolchain/model provenance and actual commands","enforcement":"report + future run manifest","status":"partial"},
+    {"id":"SEC-001","requirement":"Only execute trusted candidates; no unauthorized network, secrets or publishing","enforcement":"agent policy and human review; no sandbox","status":"manual"}
+  ]
+}

@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "RustBridge migration plan (proposed)",
+  "type": "object",
+  "required": ["schema_version", "task_id", "source", "strategy", "rationale", "contract", "acceptance_checks", "risks"],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {"const": 1},
+    "task_id": {"type": "string", "minLength": 1},
+    "source": {"type":"object", "required":["path","symbol"], "additionalProperties":false,"properties":{"path":{"type":"string"},"symbol":{"type":"string"},"commit":{"type":"string"}}},
+    "strategy": {"enum": ["native_rust", "pyo3", "inference_export", "retain_python", "abstain"]},
+    "rationale": {"type":"string","minLength":1},
+    "contract": {"type":"object","required":["inputs","outputs","errors","mutation","numeric_tolerance"],"properties":{"inputs":{"type":"string"},"outputs":{"type":"string"},"errors":{"type":"string"},"mutation":{"enum":["forbidden","allowed","not_applicable"]},"numeric_tolerance":{"type":"object","required":["atol","rtol"],"properties":{"atol":{"type":"number","minimum":0},"rtol":{"type":"number","minimum":0}},"additionalProperties":false}},"additionalProperties":false},
+    "acceptance_checks": {"type":"array","items":{"type":"string"},"minItems":1},
+    "risks": {"type":"array","items":{"type":"string"}}
+  }
+}

@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "source": "numpy",
+  "targets": ["safe Rust slices/Vec (pilot)", "ndarray and rust-numpy (planned)"],
+  "entries": [
+    {"api":"mean(axis=0)","candidate":"column-wise reduction or ndarray mean_axis(Axis(0))","risk":"empty axes, accumulation order, dtype promotion, shape and keepdims","status":"pilot subset"},
+    {"api":"std(axis=0, ddof=0)","candidate":"population variance then sqrt; library API to be verified","risk":"constant columns, precision, ddof, NaN policy","status":"pilot subset"},
+    {"api":"min/max(axis=0)","candidate":"column-wise reduction","risk":"NaN ordering, empty arrays, signed zero","status":"pilot subset"},
+    {"api":"linalg.norm(axis=1, keepdims=True)","candidate":"row sum of squares and sqrt","risk":"norm order, overflow/underflow, zero rows","status":"pilot subset"},
+    {"api":"a @ w + b","candidate":"matrix-vector product or ndarray dot","risk":"broadcasting, dtype, BLAS, floating-point accumulation","status":"pilot subset"},
+    {"api":"clip(a, lo, hi)","candidate":"bounded f64 clamp with validated interval","risk":"NumPy reversed-bound behavior differs; pilot explicitly rejects reversed bounds","status":"pilot subset"},
+    {"api":"sliding_window_view(...).mean(axis=-1)","candidate":"slice windows and mean","risk":"window shape, stride/view aliasing, valid vs padded convolution","status":"pilot subset"},
+    {"api":"advanced indexing, random, FFT, sparse, arbitrary broadcasting","candidate":null,"risk":"not in initial contract; abstain or request design review","status":"unsupported"}
+  ]
+}

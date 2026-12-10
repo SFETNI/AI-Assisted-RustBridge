@@ -1,0 +1,10 @@
+{
+  "schema_version": 1,
+  "task_id": "standardize",
+  "source": {"path":"benchmarks/reference.py","symbol":"standardize"},
+  "strategy": "pyo3",
+  "rationale": "Keep the Python API and compare a safe Rust core with the NumPy reference; do not assume speedup.",
+  "contract": {"inputs":"nonempty rectangular matrix of finite numbers, abs <= 1e6","outputs":"same shape, column-wise ddof=0 standardization, constant columns zero","errors":"selected invalid matrix inputs raise ValueError","mutation":"forbidden","numeric_tolerance":{"atol":1e-10,"rtol":1e-9}},
+  "acceptance_checks": ["cargo test", "rustbridge check-integrity", "rustbridge verify --candidate rustbridge_native --task standardize"],
+  "risks": ["floating-point reduction order", "Python-Rust conversion overhead", "non-contiguous arrays not supported by list protocol"]
+}

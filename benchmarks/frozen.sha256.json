@@ -1,0 +1,6 @@
+{
+  "benchmarks/reference.py": "80d384d2e31873069a2d19f1e86e0c5b8a91c829c556e4fae28776f0b0dfdf86",
+  "benchmarks/contracts.json": "6bfb9609cf39b084f4146a057841cdecf87634b6c0d02bb279e5f013b575a7da",
+  "benchmarks/cases.json": "dcb57532f3883aeb1e3826b9e21ea54794b0716050ddc2271256186f20478352",
+  "scripts/build_fixtures.py": "ffa91f26caba434800fa6a88074d4d6f5c19e69b08f752af12e9d694fd7f41cb"
+}
