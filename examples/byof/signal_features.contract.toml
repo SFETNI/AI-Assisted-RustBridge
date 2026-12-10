@@ -1,0 +1,45 @@
+# RustBridge function contract: describes the inputs of the functions in `reference`
+# so RustBridge can generate test inputs, freeze fixed cases and build benchmark workloads.
+# Freeze it once with:  rustbridge contract freeze examples/byof/signal_features.contract.toml
+
+[suite]
+name = "signal-features"
+version = 1
+reference = "signal_features.py"   # relative to this file
+fixtures_per_function = 12         # valid fixed cases per function (plus invalid ones)
+
+# --- detect_peaks(x, threshold, refractory) ----------------------------------------------------
+[functions.detect_peaks]
+atol = 0.0                 # integer indices: exact match
+rtol = 0.0
+validates_inputs = true    # the reference raises ValueError outside the contract; fuzz checks candidates do too
+dims = { n = { min = 1, max = 60 } }      # symbolic sizes shared by arguments; min is a contract bound
+args = [
+  { name = "x", kind = "vector", size = "n", min = -1e6, max = 1e6 },
+  { name = "threshold", kind = "float", min = -1e6, max = 1e6, bench = 0.5 },
+  { name = "refractory", kind = "int", min = 0, max = "n", strict_type = true, bench = 25 },
+]
+
+# --- haversine_km(lat1, lon1, lat2, lon2) ------------------------------------------------------
+[functions.haversine_km]
+atol = 1e-3                # 1 metre: libm vs NumPy trig differ in the last bits; arcsin amplifies near antipodes
+rtol = 1e-9
+validates_inputs = true
+dims = { n = { min = 1, max = 40 } }
+args = [
+  { name = "lat1", kind = "vector", size = "n", min = -90.0, max = 90.0 },
+  { name = "lon1", kind = "vector", size = "n", min = -180.0, max = 180.0 },
+  { name = "lat2", kind = "vector", size = "n", min = -90.0, max = 90.0 },
+  { name = "lon2", kind = "vector", size = "n", min = -180.0, max = 180.0 },
+]
+
+# --- knn_mean_distance(points, k) --------------------------------------------------------------
+[functions.knn_mean_distance]
+atol = 1e-9
+rtol = 1e-9
+validates_inputs = true
+dims = { n = { min = 2, max = 25, bench_max = 2000 }, d = { min = 1, max = 5 } }
+args = [
+  { name = "points", kind = "matrix", rows = "n", cols = "d", min = -1e3, max = 1e3 },
+  { name = "k", kind = "int", min = 1, max = "n-1", strict_type = true, bench = 10 },
+]

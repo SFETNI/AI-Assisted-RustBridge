@@ -4,6 +4,7 @@ from pathlib import Path
 import sys
 
 from .analyze import analyze
+from .contract import freeze as freeze_contract, init as init_contract
 from .decide import decide, to_markdown
 from .fuzz import fuzz
 from .eval import benchmark, load_corpus, verify
@@ -22,7 +23,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(prog="rustbridge")
     parser.add_argument("--root", type=Path, default=Path.cwd(), help="Repository root containing benchmarks/")
     parser.add_argument("--output", type=Path, help="Write JSON report to this path")
-    parser.add_argument("--suite", default=DEFAULT_SUITE, choices=list(SUITES), help="Frozen benchmark suite")
+    parser.add_argument("--suite", default=DEFAULT_SUITE, help=f"Built-in suite ({', '.join(SUITES)}) or path to your NAME.contract.toml")
     sub = parser.add_subparsers(dest="command", required=True)
     inv = sub.add_parser("analyze", help="Static AST inventory; does not execute source")
     inv.add_argument("path", type=Path)
@@ -56,9 +57,24 @@ def main(argv=None):
     dec.add_argument("--min-gain", type=float, default=1.5)
     dec.add_argument("--size", action="append", default=[], help="Benchmark size ROWSxCOLS; repeatable (default: --rows x --cols)")
     dec.add_argument("--markdown", type=Path, help="Also write a Markdown report to this path")
+    con = sub.add_parser("contract", help="Bring your own function: draft and freeze a contract for your Python code")
+    con_sub = con.add_subparsers(dest="contract_command", required=True)
+    con_init = con_sub.add_parser("init", help="Draft NAME.contract.toml from a Python file's public functions (not executed)")
+    con_init.add_argument("source", type=Path)
+    con_init.add_argument("--out", type=Path, help="Contract path (default: next to the source file)")
+    con_init.add_argument("--force", action="store_true", help="Overwrite an existing contract")
+    con_freeze = con_sub.add_parser("freeze", help="Check the reference against the contract, then freeze fixed cases and hashes")
+    con_freeze.add_argument("contract", type=Path)
+    con_freeze.add_argument("--examples", type=int, default=300, help="Generated inputs per function used to check the contract")
+    con_freeze.add_argument("--force", action="store_true", help="Replace existing frozen cases (a deliberate new revision)")
     args = parser.parse_args(argv)
     try:
-        if args.command == "analyze":
+        if args.command == "contract":
+            if args.contract_command == "init":
+                result = {"contract": str(init_contract(args.source, args.out, args.force)), "next": "review every TODO, then run `rustbridge contract freeze <contract>`"}
+            else:
+                result = freeze_contract(args.contract, args.force, args.examples)
+        elif args.command == "analyze":
             result = analyze(args.path)
         elif args.command == "check-integrity":
             result = {"ok": True, "suite": args.suite, "hashes": check(args.root, args.suite)}

@@ -10,6 +10,7 @@ from time import perf_counter_ns
 
 import numpy as np
 
+from . import contract as contract_suite
 from .integrity import DEFAULT_SUITE, check, suite_info
 from .workloads import describe, workloads
 
@@ -32,6 +33,9 @@ def _load_file(path: Path, module_name: str):
 
 
 def load_reference(root: Path, suite: str = DEFAULT_SUITE):
+    if contract_suite.is_contract(suite):
+        c = contract_suite.load_for(root, suite)
+        return _load_file(c.reference, "rustbridge_contract_reference_" + "".join(ch if ch.isalnum() else "_" for ch in c.name))
     name = "rustbridge_public_reference_" + suite.replace("-", "_")
     return _load_file(root / suite_info(suite)["dir"] / "reference.py", name)
 
@@ -44,12 +48,21 @@ def load_candidate(name: str, root: Path, suite: str = DEFAULT_SUITE):
         path = Path(name)
         if not path.is_file():
             raise ImportError(f"candidate file not found: {name}")
-        return _load_file(path.resolve(), "rustbridge_candidate_" + path.stem)
+        path = path.resolve()
+        # Load under the file's natural module name when free (or already this file): tools that cache by
+        # module name, such as Numba's on-disk cache, then agree with a normal `import` of the same file.
+        existing = sys.modules.get(path.stem)
+        if existing is None or Path(getattr(existing, "__file__", "") or "").resolve() == path:
+            return existing if existing is not None else _load_file(path, path.stem)
+        return _load_file(path, "rustbridge_candidate_" + path.stem)
     return importlib.import_module(name)
 
 
 def load_corpus(root: Path, suite: str = DEFAULT_SUITE):
     hashes = check(root, suite)
+    if contract_suite.is_contract(suite):
+        c = contract_suite.load_for(root, suite)
+        return contract_suite.tolerances(c), json.loads(c.cases_path.read_text(encoding="utf-8"))["cases"], hashes
     base = root / suite_info(suite)["dir"]
     contracts = json.loads((base / "contracts.json").read_text())
     cases = json.loads((base / "cases.json").read_text())["cases"]
@@ -144,9 +157,13 @@ def benchmark(root: Path, candidate: str, rows: int = 1024, cols: int = 16, repe
             baseline_modules[name] = load_candidate(name, root, suite)
         else:
             excluded[name] = f"failed {report['total'] - report['passed']}/{report['total']} public cases"
-    sizes = describe(suite, rows, cols)
+    if contract_suite.is_contract(suite):
+        c = contract_suite.load_for(root, suite)
+        sizes, work = contract_suite.describe(c, rows, cols), contract_suite.workloads(c, rows, cols)
+    else:
+        sizes, work = describe(suite, rows, cols), workloads(suite, rows, cols)
     results = []
-    for task, args in workloads(suite, rows, cols).items():
+    for task, args in work.items():
         if tasks and task not in tasks:
             continue
         py_fn, cand_fn = getattr(ref, task), adapt(getattr(cand, task), protocol)
