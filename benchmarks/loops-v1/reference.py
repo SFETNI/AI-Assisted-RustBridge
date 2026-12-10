@@ -81,7 +81,9 @@ def tree_predict(x: ArrayLike, feature: ArrayLike, threshold: ArrayLike, left: A
 
     Node 0 is the root. A node is a leaf when left == right == -1. An internal node sends a sample
     left when x[feature] <= threshold, else right. Children must have larger ids than their parent,
-    which guarantees termination.
+    which guarantees termination. The contract is deliberately a forward-edge DAG, not a strict tree:
+    shared children and unreachable nodes are accepted (prediction stays well defined), matching how
+    many exporters lay out pruned trees. Leaf feature/threshold entries are ignored.
     """
     a = _matrix(x)
     feat, lo, hi = _int_vector(feature), _int_vector(left), _int_vector(right)

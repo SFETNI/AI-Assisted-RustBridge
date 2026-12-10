@@ -1,6 +1,6 @@
 {
-  "benchmarks/loops-v1/reference.py": "973e0db436de22bdf9e66811cdd59553118e490bfe336be60f5c9792d38b1487",
-  "benchmarks/loops-v1/contracts.json": "fbf6d1b43d69261ac934ec6744511982c93a8118eb50099122dba09c6385e7ef",
-  "benchmarks/loops-v1/cases.json": "3934334b1fb5967447f58af32f9ca99c1ebe0bc16eb82cd6142facca06353077",
-  "benchmarks/loops-v1/build_fixtures.py": "3a15405b4419f308847b7dd929ca6dd5527caf56cd4e24ae146749b9f435bb46"
+  "benchmarks/loops-v1/reference.py": "4b1ac954c67bbf86b9e4e285d044e16f080cb3769465ca3588e3dac9771fd3af",
+  "benchmarks/loops-v1/contracts.json": "434286f61ad2ad496e96988d947c37017953f865f86b2216a8700c927ab3d2f4",
+  "benchmarks/loops-v1/cases.json": "1e067e069aad6436de71354b16dc4ae86a5ef7e3a73bccf7df88f2fc3a5d2cde",
+  "benchmarks/loops-v1/build_fixtures.py": "73b2ae34345c213121babb7112dbce899d4aea9856b00a9d6c879ae7f4cb20a9"
 }

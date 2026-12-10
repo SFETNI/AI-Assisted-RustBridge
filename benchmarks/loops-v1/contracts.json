@@ -1,11 +1,12 @@
 {
   "schema_version": 1,
   "suite": "loops-v1",
+  "revision": "2026-12-10 r2 (pre-release): added scalar-type, DTW-length and tree-topology cases after independent review; tree contract documented as forward-edge DAG",
   "domain": "finite float64-compatible numbers with absolute value <= 1e6; nonempty vectors and rectangular matrices; integer windows and tree index arrays; selected invalid inputs only",
   "tasks": [
     {"id":"ewma","description":"Exponentially weighted moving average recurrence; alpha in (0, 1]","atol":1e-9,"rtol":1e-9,"strategy":"pyo3"},
     {"id":"dtw_distance","description":"Dynamic time warping distance, absolute cost, sequences up to 2000","atol":1e-9,"rtol":1e-9,"strategy":"pyo3"},
-    {"id":"tree_predict","description":"Regression-tree inference over scikit-learn style node arrays","atol":0.0,"rtol":0.0,"strategy":"pyo3"},
+    {"id":"tree_predict","description":"Regression-tree inference over scikit-learn style node arrays; forward-edge DAG accepted (children ids > parent id)","atol":0.0,"rtol":0.0,"strategy":"pyo3"},
     {"id":"rolling_max","description":"Maximum over each full window, no padding","atol":0.0,"rtol":0.0,"strategy":"pyo3"}
   ]
 }

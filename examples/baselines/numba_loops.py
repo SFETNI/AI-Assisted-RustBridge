@@ -25,13 +25,6 @@ def _vector(x) -> np.ndarray:
     return a
 
 
-def _matrix(x) -> np.ndarray:
-    a = np.ascontiguousarray(x, dtype=np.float64)
-    if a.ndim != 2 or a.size == 0 or not _all_bounded(a.reshape(-1)):
-        raise ValueError("expected a nonempty finite matrix with abs(x) <= 1e6")
-    return a
-
-
 def _int_vector(x) -> np.ndarray:
     a = np.asarray(x)
     if a.ndim != 1 or a.size == 0 or a.dtype.kind not in "iu":
@@ -43,15 +36,25 @@ def _int_vector(x) -> np.ndarray:
 def _ewma(x, alpha):
     out = np.empty_like(x)
     acc = x[0]
-    out[0] = acc
-    for t in range(1, x.size):
-        acc = alpha * x[t] + (1.0 - alpha) * acc
+    for t in range(x.size):
+        v = x[t]
+        if not (abs(v) <= LIMIT):
+            raise ValueError("expected a nonempty finite vector with abs(x) <= 1e6")
+        acc = v if t == 0 else alpha * v + (1.0 - alpha) * acc
         out[t] = acc
     return out
 
 
+def _array(x, ndim: int) -> np.ndarray:
+    """Coercion and rank checks only; value checks happen inside the compiled kernel (one native call)."""
+    a = np.ascontiguousarray(x, dtype=np.float64)
+    if a.ndim != ndim or a.size == 0:
+        raise ValueError("expected a nonempty finite vector with abs(x) <= 1e6" if ndim == 1 else "expected a nonempty finite matrix with abs(x) <= 1e6")
+    return a
+
+
 def ewma(x, alpha):
-    a = _vector(x)
+    a = _array(x, 1)
     alpha = float(alpha)
     if not (np.isfinite(alpha) and 0.0 < alpha <= 1.0):
         raise ValueError("alpha must be in (0, 1]")
@@ -60,6 +63,8 @@ def ewma(x, alpha):
 
 @njit(cache=True)
 def _dtw(x, y):
+    if not (_all_bounded(x) and _all_bounded(y)):
+        raise ValueError("expected a nonempty finite vector with abs(x) <= 1e6")
     m = y.size
     prev = np.full(m + 1, np.inf)
     cur = np.empty(m + 1)
@@ -78,7 +83,7 @@ def _dtw(x, y):
 
 
 def dtw_distance(a, b):
-    x, y = _vector(a), _vector(b)
+    x, y = _array(a, 1), _array(b, 1)
     if x.size > 2000 or y.size > 2000:
         raise ValueError("sequences longer than 2000 are out of contract")
     return float(_dtw(x, y))
@@ -86,6 +91,8 @@ def dtw_distance(a, b):
 
 @njit(cache=True)
 def _tree_predict(x, feature, threshold, left, right, value):
+    if not _all_bounded(x.reshape(-1)):
+        raise ValueError("expected a nonempty finite matrix with abs(x) <= 1e6")
     out = np.empty(x.shape[0])
     for i in range(x.shape[0]):
         node = 0
@@ -99,7 +106,7 @@ def _tree_predict(x, feature, threshold, left, right, value):
 
 
 def tree_predict(x, feature, threshold, left, right, value):
-    a = _matrix(x)
+    a = _array(x, 2)
     feat, lo, hi = _int_vector(feature), _int_vector(left), _int_vector(right)
     thr, val = _vector(threshold), _vector(value)
     k = feat.size
@@ -118,6 +125,8 @@ def tree_predict(x, feature, threshold, left, right, value):
 
 @njit(cache=True)
 def _rolling_max(x, w):
+    if not _all_bounded(x):
+        raise ValueError("expected a nonempty finite vector with abs(x) <= 1e6")
     n = x.size
     out = np.empty(n - w + 1)
     dq = np.empty(n, dtype=np.int64)  # monotonic deque of indices, values decreasing
@@ -136,7 +145,7 @@ def _rolling_max(x, w):
 
 
 def rolling_max(x, window):
-    a = _vector(x)
+    a = _array(x, 1)
     if type(window) is not int or not 1 <= window <= a.size:
         raise ValueError("invalid window")
     return _rolling_max(a, window)

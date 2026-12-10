@@ -27,7 +27,7 @@ def module(name, **functions):
 def test_loops_suite_frozen_and_reference_passes():
     assert len(check(ROOT, "loops-v1")) == 4
     report = verify(ROOT, "reference", suite="loops-v1")
-    assert report["passed"] == report["total"] == 32
+    assert report["passed"] == report["total"] == 41
 
 
 def test_unknown_suite_rejected():
