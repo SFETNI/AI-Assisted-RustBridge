@@ -150,16 +150,24 @@ fn ewma<'py>(
     alpha: &Bound<'py, PyAny>,
 ) -> PyResult<Bound<'py, PyArray1<f64>>> {
     let values = float_array(x)?;
-    let output =
-        kernels::ewma(vector_view(&values)?, python_float(py, alpha)?).map_err(value_error)?;
+    let values_view = vector_view(&values)?;
+    let alpha = python_float(py, alpha)?;
+    let output = kernels::ewma(values_view, alpha).map_err(value_error)?;
     Ok(output.into_pyarray(py))
 }
 
 #[pyfunction]
-fn dtw_distance<'py>(a: &Bound<'py, PyAny>, b: &Bound<'py, PyAny>) -> PyResult<f64> {
+fn dtw_distance<'py>(
+    py: Python<'py>,
+    a: &Bound<'py, PyAny>,
+    b: &Bound<'py, PyAny>,
+) -> PyResult<f64> {
     let left = float_array(a)?;
     let right = float_array(b)?;
-    kernels::dtw_distance(vector_view(&left)?, vector_view(&right)?).map_err(value_error)
+    let left_view = vector_view(&left)?;
+    let right_view = vector_view(&right)?;
+    py.detach(|| kernels::dtw_distance(left_view, right_view))
+        .map_err(value_error)
 }
 
 #[pyfunction]
@@ -191,13 +199,16 @@ fn tree_predict<'py>(
         .as_array()
         .into_dimensionality::<Ix1>()
         .map_err(value_error)?;
+    let values_view = matrix_view(&values)?;
+    let threshold_view = vector_view(&threshold)?;
+    let leaf_value_view = vector_view(&leaf_value)?;
     let output = kernels::tree_predict(
-        matrix_view(&values)?,
+        values_view,
         feature_view,
-        vector_view(&threshold)?,
+        threshold_view,
         left_view,
         right_view,
-        vector_view(&leaf_value)?,
+        leaf_value_view,
     )
     .map_err(value_error)?;
     Ok(output.into_pyarray(py))
@@ -210,8 +221,9 @@ fn rolling_max<'py>(
     window: &Bound<'py, PyAny>,
 ) -> PyResult<Bound<'py, PyArray1<f64>>> {
     let values = float_array(x)?;
-    let output =
-        kernels::rolling_max(vector_view(&values)?, python_window(window)?).map_err(value_error)?;
+    let values_view = vector_view(&values)?;
+    let window = python_window(window)?;
+    let output = kernels::rolling_max(values_view, window).map_err(value_error)?;
     Ok(output.into_pyarray(py))
 }
 

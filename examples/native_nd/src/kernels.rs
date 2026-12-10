@@ -1,5 +1,3 @@
-use std::collections::VecDeque;
-
 use numpy::ndarray::{Array1, Array2, ArrayView1, ArrayView2};
 
 pub type BridgeResult<T> = Result<T, &'static str>;
@@ -14,14 +12,24 @@ fn bounded(value: f64) -> bool {
 }
 
 fn validate_vector(values: ArrayView1<'_, f64>) -> BridgeResult<()> {
-    if values.is_empty() || values.iter().copied().any(|value| !bounded(value)) {
+    let invalid = if let Some(slice) = values.as_slice() {
+        slice.iter().copied().any(|value| !bounded(value))
+    } else {
+        values.iter().copied().any(|value| !bounded(value))
+    };
+    if values.is_empty() || invalid {
         return Err("expected a nonempty finite vector with abs(x) <= 1e6");
     }
     Ok(())
 }
 
 fn validate_matrix(values: ArrayView2<'_, f64>) -> BridgeResult<()> {
-    if values.is_empty() || values.iter().copied().any(|value| !bounded(value)) {
+    let invalid = if let Some(slice) = values.as_slice() {
+        slice.iter().copied().any(|value| !bounded(value))
+    } else {
+        values.iter().copied().any(|value| !bounded(value))
+    };
+    if values.is_empty() || invalid {
         return Err("expected a nonempty finite matrix with abs(x) <= 1e6");
     }
     Ok(())
@@ -31,38 +39,45 @@ fn pairwise_sum<F>(len: usize, value: F) -> f64
 where
     F: Fn(usize) -> f64 + Copy,
 {
+    pairwise_sum_range(0, len, value)
+}
+
+fn pairwise_sum_range<F>(start: usize, len: usize, value: F) -> f64
+where
+    F: Fn(usize) -> f64 + Copy,
+{
     if len < 8 {
-        return (0..len).fold(-0.0, |sum, index| sum + value(index));
+        return (0..len).fold(-0.0, |sum, index| sum + value(start + index));
     }
     if len <= PAIRWISE_BLOCK {
         let mut sums = [
-            value(0),
-            value(1),
-            value(2),
-            value(3),
-            value(4),
-            value(5),
-            value(6),
-            value(7),
+            value(start),
+            value(start + 1),
+            value(start + 2),
+            value(start + 3),
+            value(start + 4),
+            value(start + 5),
+            value(start + 6),
+            value(start + 7),
         ];
         let mut index = 8;
         while index + 7 < len {
-            for lane in 0..8 {
-                sums[lane] += value(index + lane);
+            for (lane, sum) in sums.iter_mut().enumerate() {
+                *sum += value(start + index + lane);
             }
             index += 8;
         }
         let mut total = ((sums[0] + sums[1]) + (sums[2] + sums[3]))
             + ((sums[4] + sums[5]) + (sums[6] + sums[7]));
         while index < len {
-            total += value(index);
+            total += value(start + index);
             index += 1;
         }
         return total;
     }
     let mut split = len / 2;
     split -= split % 8;
-    pairwise_sum(split, value) + pairwise_sum(len - split, |index| value(split + index))
+    pairwise_sum_range(start, split, value) + pairwise_sum_range(start + split, len - split, value)
 }
 
 pub fn standardize(values: ArrayView2<'_, f64>) -> BridgeResult<Array2<f64>> {
@@ -189,18 +204,33 @@ pub fn moving_average(values: ArrayView1<'_, f64>, window: usize) -> BridgeResul
 }
 
 pub fn ewma(values: ArrayView1<'_, f64>, alpha: f64) -> BridgeResult<Array1<f64>> {
-    validate_vector(values)?;
+    if values.is_empty() {
+        return Err("expected a nonempty finite vector with abs(x) <= 1e6");
+    }
+    let owned;
+    let values = if let Some(slice) = values.as_slice() {
+        slice
+    } else {
+        owned = values.iter().copied().collect::<Vec<_>>();
+        &owned
+    };
+    let mut output = Vec::with_capacity(values.len());
+    let mut accumulator = values[0];
+    if !bounded(accumulator) {
+        return Err("expected a nonempty finite vector with abs(x) <= 1e6");
+    }
+    output.push(accumulator);
+    for &value in &values[1..] {
+        if !bounded(value) {
+            return Err("expected a nonempty finite vector with abs(x) <= 1e6");
+        }
+        accumulator = alpha * value + (1.0 - alpha) * accumulator;
+        output.push(accumulator);
+    }
     if !alpha.is_finite() || !(0.0 < alpha && alpha <= 1.0) {
         return Err("alpha must be in (0, 1]");
     }
-    let mut output = Array1::zeros(values.len());
-    let mut accumulator = values[0];
-    output[0] = accumulator;
-    for index in 1..values.len() {
-        accumulator = alpha * values[index] + (1.0 - alpha) * accumulator;
-        output[index] = accumulator;
-    }
-    Ok(output)
+    Ok(Array1::from_vec(output))
 }
 
 pub fn dtw_distance(left: ArrayView1<'_, f64>, right: ArrayView1<'_, f64>) -> BridgeResult<f64> {
@@ -209,20 +239,41 @@ pub fn dtw_distance(left: ArrayView1<'_, f64>, right: ArrayView1<'_, f64>) -> Br
     if left.len() > MAX_DTW_LEN || right.len() > MAX_DTW_LEN {
         return Err("sequences longer than 2000 are out of contract");
     }
+    let left_owned;
+    let left = if let Some(slice) = left.as_slice() {
+        slice
+    } else {
+        left_owned = left.iter().copied().collect::<Vec<_>>();
+        &left_owned
+    };
+    let right_owned;
+    let right = if let Some(slice) = right.as_slice() {
+        slice
+    } else {
+        right_owned = right.iter().copied().collect::<Vec<_>>();
+        &right_owned
+    };
     let mut previous = vec![f64::INFINITY; right.len() + 1];
     previous[0] = 0.0;
     let mut current = vec![f64::INFINITY; right.len() + 1];
     for &left_value in left {
-        current.fill(f64::INFINITY);
-        for col in 1..=right.len() {
-            let mut best = previous[col];
-            if current[col - 1] < best {
-                best = current[col - 1];
+        current[0] = f64::INFINITY;
+        let mut current_left = f64::INFINITY;
+        let mut previous_diagonal = previous[0];
+        for (right_index, &right_value) in right.iter().enumerate() {
+            let col = right_index + 1;
+            let previous_above = previous[col];
+            let mut best = previous_above;
+            if current_left < best {
+                best = current_left;
             }
-            if previous[col - 1] < best {
-                best = previous[col - 1];
+            if previous_diagonal < best {
+                best = previous_diagonal;
             }
-            current[col] = (left_value - right[col - 1]).abs() + best;
+            let distance = (left_value - right_value).abs() + best;
+            current[col] = distance;
+            current_left = distance;
+            previous_diagonal = previous_above;
         }
         std::mem::swap(&mut previous, &mut current);
     }
@@ -252,36 +303,113 @@ pub fn tree_predict(
     {
         return Err("tree arrays must have equal length <= 10000");
     }
+    let feature_owned;
+    let feature = if let Some(slice) = feature.as_slice() {
+        slice
+    } else {
+        feature_owned = feature.iter().copied().collect::<Vec<_>>();
+        &feature_owned
+    };
+    let left_owned;
+    let left = if let Some(slice) = left.as_slice() {
+        slice
+    } else {
+        left_owned = left.iter().copied().collect::<Vec<_>>();
+        &left_owned
+    };
+    let right_owned;
+    let right = if let Some(slice) = right.as_slice() {
+        slice
+    } else {
+        right_owned = right.iter().copied().collect::<Vec<_>>();
+        &right_owned
+    };
+    let threshold_owned;
+    let threshold = if let Some(slice) = threshold.as_slice() {
+        slice
+    } else {
+        threshold_owned = threshold.iter().copied().collect::<Vec<_>>();
+        &threshold_owned
+    };
+    let leaf_value_owned;
+    let leaf_value = if let Some(slice) = leaf_value.as_slice() {
+        slice
+    } else {
+        leaf_value_owned = leaf_value.iter().copied().collect::<Vec<_>>();
+        &leaf_value_owned
+    };
+
+    struct TreeNode {
+        feature: usize,
+        left: usize,
+        right: usize,
+        value: f64,
+    }
+
+    let mut tree = Vec::with_capacity(nodes);
     for node in 0..nodes {
         if left[node] == -1 || right[node] == -1 {
             if left[node] != right[node] {
                 return Err("a leaf must have left == right == -1");
             }
+            tree.push(TreeNode {
+                feature: 0,
+                left: usize::MAX,
+                right: usize::MAX,
+                value: leaf_value[node],
+            });
         } else {
-            let feature_index = usize::try_from(feature[node]).ok();
-            let left_index = usize::try_from(left[node]).ok();
-            let right_index = usize::try_from(right[node]).ok();
-            if feature_index.is_none_or(|index| index >= values.ncols())
-                || left_index.is_none_or(|index| index <= node || index >= nodes)
-                || right_index.is_none_or(|index| index <= node || index >= nodes)
-            {
-                return Err("invalid internal node");
-            }
+            let indices = (
+                usize::try_from(feature[node]).ok(),
+                usize::try_from(left[node]).ok(),
+                usize::try_from(right[node]).ok(),
+            );
+            let (feature_index, left_index, right_index) = match indices {
+                (Some(feature_index), Some(left_index), Some(right_index))
+                    if feature_index < values.ncols()
+                        && left_index > node
+                        && left_index < nodes
+                        && right_index > node
+                        && right_index < nodes =>
+                {
+                    (feature_index, left_index, right_index)
+                }
+                _ => return Err("invalid internal node"),
+            };
+            tree.push(TreeNode {
+                feature: feature_index,
+                left: left_index,
+                right: right_index,
+                value: threshold[node],
+            });
         }
     }
 
-    Ok(Array1::from_shape_fn(values.nrows(), |row| {
+    let cols = values.ncols();
+    let values_owned;
+    let values = if let Some(slice) = values.as_slice() {
+        slice
+    } else {
+        values_owned = values.iter().copied().collect::<Vec<_>>();
+        &values_owned
+    };
+    let mut output = Vec::with_capacity(values.len() / cols);
+    for row in values.chunks_exact(cols) {
         let mut node = 0;
-        while left[node] != -1 {
-            let feature_index = feature[node] as usize;
-            node = if values[[row, feature_index]] <= threshold[node] {
-                left[node] as usize
+        loop {
+            let current = &tree[node];
+            if current.left == usize::MAX {
+                output.push(current.value);
+                break;
+            }
+            node = if row[current.feature] <= current.value {
+                current.left
             } else {
-                right[node] as usize
+                current.right
             };
         }
-        leaf_value[node]
-    }))
+    }
+    Ok(Array1::from_vec(output))
 }
 
 pub fn rolling_max(values: ArrayView1<'_, f64>, window: usize) -> BridgeResult<Array1<f64>> {
@@ -289,24 +417,31 @@ pub fn rolling_max(values: ArrayView1<'_, f64>, window: usize) -> BridgeResult<A
     if window == 0 || window > values.len() {
         return Err("invalid window");
     }
-    let mut deque = VecDeque::with_capacity(window);
-    let mut output = Array1::zeros(values.len() - window + 1);
-    for index in 0..values.len() {
-        while deque.front().is_some_and(|&old| old + window <= index) {
-            deque.pop_front();
+    let owned;
+    let values = if let Some(slice) = values.as_slice() {
+        slice
+    } else {
+        owned = values.iter().copied().collect::<Vec<_>>();
+        &owned
+    };
+    let mut indices = vec![0; values.len()];
+    let mut head = 0;
+    let mut tail = 0;
+    let mut output = Vec::with_capacity(values.len() - window + 1);
+    for (index, &value) in values.iter().enumerate() {
+        while head < tail && indices[head] + window <= index {
+            head += 1;
         }
-        while deque
-            .back()
-            .is_some_and(|&old| values[old] <= values[index])
-        {
-            deque.pop_back();
+        while head < tail && values[indices[tail - 1]] <= value {
+            tail -= 1;
         }
-        deque.push_back(index);
+        indices[tail] = index;
+        tail += 1;
         if index + 1 >= window {
-            output[index + 1 - window] = values[*deque.front().expect("deque is nonempty")];
+            output.push(values[indices[head]]);
         }
     }
-    Ok(output)
+    Ok(Array1::from_vec(output))
 }
 
 #[cfg(test)]
