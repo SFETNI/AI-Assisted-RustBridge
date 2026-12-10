@@ -10,6 +10,14 @@ from .eval import benchmark, load_corpus, verify
 from .integrity import DEFAULT_SUITE, SUITES, check
 
 
+def _size(text: str) -> tuple[int, int]:
+    try:
+        rows, cols = (int(v) for v in text.lower().split("x"))
+    except ValueError:
+        raise ValueError(f"invalid --size {text!r}; expected ROWSxCOLS like 1024x16") from None
+    return rows, cols
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="rustbridge")
     parser.add_argument("--root", type=Path, default=Path.cwd(), help="Repository root containing benchmarks/")
@@ -46,6 +54,7 @@ def main(argv=None):
     dec.add_argument("--cols", type=int, default=16)
     dec.add_argument("--repeats", type=int, default=15)
     dec.add_argument("--min-gain", type=float, default=1.5)
+    dec.add_argument("--size", action="append", default=[], help="Benchmark size ROWSxCOLS; repeatable (default: --rows x --cols)")
     dec.add_argument("--markdown", type=Path, help="Also write a Markdown report to this path")
     args = parser.parse_args(argv)
     try:
@@ -61,7 +70,8 @@ def main(argv=None):
         elif args.command == "fuzz":
             result = fuzz(args.root, args.candidate, args.suite, args.task, args.examples, args.protocol, not args.valid_only)
         elif args.command == "decide":
-            result = decide(args.root, args.candidate, args.suite, args.protocol, tuple(args.baseline), args.examples, args.rows, args.cols, args.repeats, args.min_gain)
+            sizes = tuple(_size(s) for s in args.size) or None
+            result = decide(args.root, args.candidate, args.suite, args.protocol, tuple(args.baseline), args.examples, args.rows, args.cols, args.repeats, args.min_gain, sizes)
             if args.markdown:
                 args.markdown.parent.mkdir(parents=True, exist_ok=True)
                 args.markdown.write_text(to_markdown(result), encoding="utf-8")

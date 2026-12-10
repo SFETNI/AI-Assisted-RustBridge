@@ -164,3 +164,20 @@ def test_decide_rejects_and_reports_counterexample(monkeypatch):
     assert by_task["dtw_distance"]["verdict"] == "REJECT"
     assert by_task["ewma"]["verdict"] == "NO_TIMING"  # benchmark is gated on all public cases passing
     assert "Minimal counterexamples" in to_markdown(report) or by_task["dtw_distance"]["public_cases"] != "7/7"
+
+
+def test_verdict_depends_on_size_is_never_collapsed():
+    from rustbridge.decide import combine
+    per = [{"size": "8x2", "verdict": "KEEP_PYTHON", "reason": "a"}, {"size": "64x4", "verdict": "MIGRATE_RUST", "reason": "b"}]
+    assert combine(per)[0] == "DEPENDS_ON_SIZE"
+    assert combine(per[:1]) == ("KEEP_PYTHON", "a")
+
+
+def test_decide_multiple_sizes_cli(tmp_path):
+    out = tmp_path / "d.json"
+    argv = ["--root", str(ROOT), "--suite", "loops-v1", "--output", str(out), "decide", "--candidate", "reference", "--examples", "10", "--repeats", "3", "--size", "8x2", "--size", "16x2"]
+    assert main(argv) == 0
+    report = json.loads(out.read_text())
+    assert report["sizes"] == ["8x2", "16x2"]
+    assert all(len(d["by_size"]) == 2 for d in report["decisions"])
+    assert main(argv[:-2] + ["--size", "bad"]) == 2
