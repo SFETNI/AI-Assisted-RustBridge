@@ -265,3 +265,15 @@ def for_suite(root, suite: str, task: str, invalid: bool = False):
             raise ValueError(f"no function {task!r} in contract {suite}")
         return contract_strategy(functions[task], invalid)
     return strategy(task, invalid)
+
+
+def invalid_for_suite(root, suite: str, task: str) -> list:
+    """Invalid-input strategies to fuzz one after another: one per violation kind for a contract suite."""
+    from .contract import invalid_strategies, is_contract, load_for
+
+    if is_contract(suite):
+        functions = load_for(root, suite).functions
+        if task not in functions:
+            raise ValueError(f"no function {task!r} in contract {suite}")
+        return list(invalid_strategies(functions[task]).values())
+    return [strategy(task, invalid=True)]

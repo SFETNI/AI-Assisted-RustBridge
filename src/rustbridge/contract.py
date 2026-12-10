@@ -1,9 +1,10 @@
 """Bring-your-own-function suites: a TOML contract that describes a user's Python functions.
 
 A contract names a reference module and, for each function, its arguments (kind, symbolic sizes, value
-bounds), tolerances and whether the reference validates its inputs. From it RustBridge derives
-Hypothesis strategies (valid and out-of-contract inputs), frozen fixed cases and benchmark workloads, so
-`verify`, `fuzz`, `bench` and `decide` run unchanged with `--suite path/to/name.contract.toml`.
+bounds), tolerances, the number of outputs and whether the reference validates its inputs. From it
+RustBridge derives Hypothesis strategies (valid and out-of-contract inputs), frozen fixed cases and
+benchmark workloads, so `verify`, `fuzz`, `bench` and `decide` run unchanged with
+`--suite path/to/name.contract.toml`.
 
 The contract is a claim about the reference. `freeze` and `fuzz` test that claim: an input declared valid
 that the reference rejects, or an invalid input it accepts, is reported as a contract mismatch with a
@@ -12,6 +13,7 @@ minimal example, never silently skipped.
 from __future__ import annotations
 
 import ast
+import importlib
 import json
 import os
 import re
@@ -21,13 +23,26 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
-from hypothesis import HealthCheck, assume, given, settings
-from hypothesis import strategies as st
-from hypothesis.extra import numpy as hnp
+
+
+class _Lazy:
+    """Imports a module on first attribute access: worker processes load contracts but never need Hypothesis."""
+
+    def __init__(self, name: str):
+        self._name = name
+
+    def __getattr__(self, attr: str):
+        return getattr(importlib.import_module(self._name), attr)
+
+
+st = _Lazy("hypothesis.strategies")
+hnp = _Lazy("hypothesis.extra.numpy")
 
 SUFFIX = ".contract.toml"
 KINDS = ("vector", "matrix", "float", "int")
+DTYPES = ("float", "int")
 DEFAULT_BOUND = 1e6
+DEFAULT_INT_BOUND = 10**6
 INVALID_KINDS = ("nonfinite", "range", "ndim", "size", "mismatch", "type")
 _EXPR = re.compile(r"^\s*([A-Za-z_]\w*)\s*(?:([+-])\s*(\d+))?\s*$")
 
@@ -59,10 +74,16 @@ class Arg:
     exclusive_min: bool = False
     exclusive_max: bool = False
     bench: float | int | None = None
+    dtype: str = "float"
 
     @property
     def is_array(self) -> bool:
         return self.kind in ("vector", "matrix")
+
+    @property
+    def is_integer(self) -> bool:
+        """Integer values: an `int` scalar or an array with `dtype = "int"`."""
+        return self.kind == "int" or (self.is_array and self.dtype == "int")
 
     def axes(self) -> list[str]:
         return [self.size] if self.kind == "vector" else [self.rows, self.cols] if self.kind == "matrix" else []
@@ -78,6 +99,7 @@ class Function:
     dims: dict[str, Dim]
     args: tuple[Arg, ...]
     description: str
+    outputs: int = 1
 
 
 @dataclass(frozen=True)
@@ -88,6 +110,7 @@ class Contract:
     reference: Path
     fixtures: int
     functions: dict[str, Function]
+    depends: tuple[Path, ...] = ()
 
     @property
     def base(self) -> str:
@@ -104,7 +127,7 @@ class Contract:
 
     def frozen_files(self) -> list[tuple[str, Path]]:
         key = lambda p: Path(os.path.relpath(p, self.path.parent)).as_posix()
-        return [(key(p), p) for p in (self.reference, self.path, self.cases_path)]
+        return [(key(p), p) for p in (self.reference, self.path, self.cases_path, *self.depends)]
 
 
 # ------------------------------------------------------------------------------------- parsing
@@ -132,6 +155,29 @@ def _int(where: str, value, what: str, lo: int = 0) -> int:
     return value
 
 
+def _bool(where: str, raw: dict, key: str) -> bool:
+    value = raw.get(key, False)
+    if not isinstance(value, bool):
+        _fail(where, f"`{key}` must be true or false (got {value!r})")
+    return value
+
+
+def _int_bounds(where: str, raw: dict, dims: dict[str, Dim], default_min: int) -> tuple[int, int | str]:
+    """Integer bounds: `min` an integer, `max` an integer or a dim expression such as "n-1"."""
+    lo = _int(where, raw.get("min", default_min), "min", lo=-(2**62))
+    hi = raw.get("max")
+    if isinstance(hi, str):
+        m = _EXPR.match(hi)
+        if not m or m.group(1) not in dims:
+            _fail(where, f"max expression {hi!r} must be a dim name, optionally +/- an integer (e.g. \"n-1\")")
+        smallest = dims[m.group(1)].min + int(m.group(3) or 0) * (-1 if m.group(2) == "-" else 1)
+        if smallest < lo:
+            _fail(where, f"max {hi!r} is {smallest} when {m.group(1)} = {dims[m.group(1)].min} (its min), below min = {lo}; raise the dim's min")
+    elif hi is None or isinstance(hi, bool) or not isinstance(hi, int) or hi < lo:
+        _fail(where, "max must be an integer >= min or a dim expression like \"n\"")
+    return lo, hi
+
+
 def _parse_arg(where: str, raw: dict, dims: dict[str, Dim]) -> Arg:
     if not isinstance(raw, dict) or "name" not in raw or "kind" not in raw:
         _fail(where, "each arg needs at least `name` and `kind`")
@@ -140,38 +186,47 @@ def _parse_arg(where: str, raw: dict, dims: dict[str, Dim]) -> Arg:
     if kind not in KINDS:
         _fail(where, f"kind must be one of {', '.join(KINDS)} (got {kind!r})")
     common = {"name", "kind", "min", "max"}
-    extra = {"vector": {"size"}, "matrix": {"rows", "cols"}, "float": {"exclusive_min", "exclusive_max", "bench"}, "int": {"strict_type", "bench"}}[kind]
+    extra = {"vector": {"size", "dtype", "strict_type"}, "matrix": {"rows", "cols", "dtype", "strict_type"},
+             "float": {"exclusive_min", "exclusive_max", "bench"}, "int": {"strict_type", "bench"}}[kind]
     _keys(where, raw, common | extra)
     for key in ("size", "rows", "cols"):
         if key in extra and (key not in raw or raw[key] not in dims):
             _fail(where, f"`{key}` must name one of the function's dims ({', '.join(dims) or 'none declared'})")
+    dtype = raw.get("dtype", "float")
+    if dtype not in DTYPES:
+        _fail(where, f"dtype must be one of {', '.join(DTYPES)} (got {dtype!r})")
+    strict = _bool(where, raw, "strict_type")
+    if kind in ("vector", "matrix") and strict and dtype != "int":
+        _fail(where, "`strict_type` applies to integer arguments only (int, or arrays with dtype = \"int\")")
     if kind == "int":
-        lo = _int(where, raw.get("min", 0), "min", lo=-(2**62))
-        hi = raw.get("max")
-        if isinstance(hi, str):
-            m = _EXPR.match(hi)
-            if not m or m.group(1) not in dims:
-                _fail(where, f"max expression {hi!r} must be a dim name, optionally +/- an integer (e.g. \"n-1\")")
-        elif hi is None or isinstance(hi, bool) or not isinstance(hi, int) or hi < lo:
-            _fail(where, "max must be an integer >= min or a dim expression like \"n\"")
+        lo, hi = _int_bounds(where, raw, dims, 0)
         bench = raw.get("bench")
         if bench is not None:
-            _int(where, bench, "bench", lo=-(2**62))
-        return Arg(name, kind, lo, hi, "min" in raw, True, strict_type=bool(raw.get("strict_type", False)), bench=bench)
+            _int(where, bench, "bench", lo=lo)
+            if isinstance(hi, int) and bench > hi:
+                _fail(where, f"bench = {bench} is above max = {hi}")
+        return Arg(name, kind, lo, hi, "min" in raw, True, strict_type=strict, bench=bench)
+    if dtype == "int":
+        lo, hi = _int_bounds(where, {"min": -DEFAULT_INT_BOUND, "max": DEFAULT_INT_BOUND, **raw}, dims, -DEFAULT_INT_BOUND)
+        return Arg(name, kind, lo, hi, "min" in raw, "max" in raw, size=raw.get("size"), rows=raw.get("rows"), cols=raw.get("cols"),
+                   strict_type=strict, dtype="int")
     lo = _number(where, raw.get("min", -DEFAULT_BOUND), "min")
     hi = _number(where, raw.get("max", DEFAULT_BOUND), "max")
     if not lo < hi:
         _fail(where, "min must be < max")
+    ex_lo, ex_hi = _bool(where, raw, "exclusive_min"), _bool(where, raw, "exclusive_max")
     bench = _number(where, raw["bench"], "bench") if "bench" in raw else None
+    if bench is not None and not ((lo < bench or (bench == lo and not ex_lo)) and (bench < hi or (bench == hi and not ex_hi))):
+        _fail(where, f"bench = {bench} is outside the declared range")
     return Arg(name, kind, lo, hi, "min" in raw, "max" in raw, size=raw.get("size"), rows=raw.get("rows"), cols=raw.get("cols"),
-               exclusive_min=bool(raw.get("exclusive_min", False)), exclusive_max=bool(raw.get("exclusive_max", False)), bench=bench)
+               exclusive_min=ex_lo, exclusive_max=ex_hi, bench=bench)
 
 
 def _parse_function(path: Path, name: str, raw: dict) -> Function:
     where = f"{path.name}: function {name!r}"
     if not isinstance(raw, dict):
         _fail(where, "must be a table")
-    _keys(where, raw, {"atol", "rtol", "validates_inputs", "skip_invalid", "dims", "args", "description"})
+    _keys(where, raw, {"atol", "rtol", "validates_inputs", "skip_invalid", "dims", "args", "description", "outputs"})
     for key in ("atol", "rtol"):
         if key not in raw or _number(where, raw[key], key) < 0:
             _fail(where, f"`{key}` is required and must be >= 0 (use 0.0 for exact match)")
@@ -192,10 +247,14 @@ def _parse_function(path: Path, name: str, raw: dict) -> Function:
     args = tuple(_parse_arg(where, a, dims) for a in raw_args)
     if len({a.name for a in args}) != len(args):
         _fail(where, "argument names must be unique")
-    skip = tuple(raw.get("skip_invalid", ()))
+    skip = raw.get("skip_invalid", [])
+    if not isinstance(skip, list) or not all(isinstance(s, str) for s in skip):
+        _fail(where, "skip_invalid must be a list of strings")
     if bad := [s for s in skip if s not in INVALID_KINDS]:
         _fail(where, f"skip_invalid entries must be among {', '.join(INVALID_KINDS)} (got {', '.join(bad)})")
-    return Function(name, float(raw["atol"]), float(raw["rtol"]), bool(raw.get("validates_inputs", False)), skip, dims, args, str(raw.get("description", "")))
+    outputs = _int(where, raw.get("outputs", 1), "outputs", lo=1)
+    return Function(name, float(raw["atol"]), float(raw["rtol"]), _bool(where, raw, "validates_inputs"), tuple(skip), dims, args,
+                    str(raw.get("description", "")), outputs)
 
 
 def load(path: Path) -> Contract:
@@ -208,18 +267,24 @@ def load(path: Path) -> Contract:
         raise ValueError(f"contract {path.name}: invalid TOML: {exc}") from None
     _keys(path.name, raw, {"suite", "functions"})
     suite = raw.get("suite") or {}
-    _keys(f"{path.name} [suite]", suite, {"name", "version", "reference", "fixtures_per_function", "description"})
+    _keys(f"{path.name} [suite]", suite, {"name", "version", "reference", "fixtures_per_function", "description", "depends"})
     if "reference" not in suite or "name" not in suite:
         _fail(path.name, "[suite] needs `name` and `reference` (path to your Python file, relative to the contract)")
     reference = (path.parent / suite["reference"]).resolve()
     if not reference.is_file():
         _fail(path.name, f"reference file not found: {reference}")
+    depends_raw = suite.get("depends", [])
+    if not isinstance(depends_raw, list) or not all(isinstance(d, str) for d in depends_raw):
+        _fail(path.name, "[suite] depends must be a list of file paths (relative to the contract)")
+    depends = tuple((path.parent / d).resolve() for d in depends_raw)
+    if missing := [str(d) for d in depends if not d.is_file()]:
+        _fail(path.name, f"dependency file(s) not found: {', '.join(missing)}")
     functions = raw.get("functions") or {}
     if not functions:
         _fail(path.name, "declare at least one [functions.<name>] table")
     parsed = {name: _parse_function(path, name, f) for name, f in functions.items()}
     fixtures = _int(path.name, suite.get("fixtures_per_function", 12), "fixtures_per_function", lo=1)
-    return Contract(path, str(suite["name"]), _int(path.name, suite.get("version", 1), "version", lo=1), reference, fixtures, parsed)
+    return Contract(path, str(suite["name"]), _int(path.name, suite.get("version", 1), "version", lo=1), reference, fixtures, parsed, depends)
 
 
 def resolve(root: Path, suite: str) -> Path:
@@ -234,7 +299,8 @@ def load_for(root: Path, suite: str) -> Contract:
 
 
 def tolerances(c: Contract) -> dict[str, dict]:
-    return {f.name: {"id": f.name, "description": f.description, "atol": f.atol, "rtol": f.rtol, "strategy": "contract"} for f in c.functions.values()}
+    return {f.name: {"id": f.name, "description": f.description, "atol": f.atol, "rtol": f.rtol, "outputs": f.outputs, "strategy": "contract"}
+            for f in c.functions.values()}
 
 
 def _int_max(arg: Arg, dims: dict[str, int]) -> int:
@@ -257,7 +323,22 @@ def _layout(draw, a: np.ndarray) -> np.ndarray:
     return a
 
 
-def _array(draw, arg: Arg, shape: tuple[int, ...]) -> np.ndarray:
+def _int_array(draw, arg: Arg, shape: tuple[int, ...], dims: dict[str, int]) -> np.ndarray:
+    from hypothesis import assume
+
+    lo, hi = int(arg.min), _int_max(arg, dims)
+    assume(lo <= hi)
+    special = [v for v in (lo, hi, 0, 1, -1) if lo <= v <= hi]
+    a = draw(hnp.arrays(np.int64, shape, elements=st.one_of(st.integers(lo, hi), st.sampled_from(special))))
+    dtypes = ["int64", "int64"]
+    if -(2**31) <= lo and hi < 2**31:
+        dtypes.append("int32")
+    return _layout(draw, a.astype(draw(st.sampled_from(dtypes))))
+
+
+def _array(draw, arg: Arg, shape: tuple[int, ...], dims: dict[str, int]) -> np.ndarray:
+    if arg.dtype == "int":
+        return _int_array(draw, arg, shape, dims)
     lo, hi = float(arg.min), float(arg.max)
     special = [v for v in (lo, hi, 0.0, 1.0, -1.0, (lo + hi) / 2) if lo <= v <= hi]
     a = draw(hnp.arrays(np.float64, shape, elements=st.one_of(st.floats(lo, hi, allow_nan=False, allow_infinity=False), st.sampled_from(special))))
@@ -280,6 +361,8 @@ def _shape(arg: Arg, dims: dict[str, int]) -> tuple[int, ...]:
 
 def _scalar(draw, arg: Arg, dims: dict[str, int]):
     if arg.kind == "int":
+        from hypothesis import assume
+
         lo, hi = int(arg.min), _int_max(arg, dims)
         assume(lo <= hi)
         return draw(st.integers(lo, hi))
@@ -290,7 +373,7 @@ def _scalar(draw, arg: Arg, dims: dict[str, int]):
 
 def _draw_valid(draw, fn: Function) -> tuple[dict[str, int], list]:
     dims = {name: draw(st.integers(d.min, d.max)) for name, d in fn.dims.items()}
-    args = [_array(draw, a, _shape(a, dims)) if a.is_array else _scalar(draw, a, dims) for a in fn.args]
+    args = [_array(draw, a, _shape(a, dims), dims) if a.is_array else _scalar(draw, a, dims) for a in fn.args]
     return dims, args
 
 
@@ -302,7 +385,7 @@ def _invalid_options(fn: Function) -> list[tuple[str, str]]:
     skip = set(fn.skip_invalid)
     options = []
     for a in fn.args:
-        if a.kind != "int" and "nonfinite" not in skip:
+        if not a.is_integer and "nonfinite" not in skip:
             options.append((a.name, "nonfinite"))
         if "range" not in skip:
             if a.declared_min:
@@ -311,7 +394,7 @@ def _invalid_options(fn: Function) -> list[tuple[str, str]]:
                 options.append((a.name, "above_max"))
         if a.is_array and "ndim" not in skip:
             options.append((a.name, "wrong_ndim"))
-        if a.kind == "int" and a.strict_type and "type" not in skip:
+        if a.is_integer and a.strict_type and "type" not in skip:
             options.append((a.name, "wrong_type"))
     for d in fn.dims.values():
         users = [(a, ax) for a in fn.args if a.is_array for ax, name in enumerate(a.axes()) if name == d.name]
@@ -323,6 +406,8 @@ def _invalid_options(fn: Function) -> list[tuple[str, str]]:
 
 
 def _break(draw, fn: Function, dims: dict[str, int], args: list, target: str, how: str) -> list:
+    from hypothesis import assume
+
     args = list(args)
     pos = {a.name: i for i, a in enumerate(fn.args)}
     if how in ("dim_below_min", "shape_mismatch"):
@@ -334,6 +419,7 @@ def _break(draw, fn: Function, dims: dict[str, int], args: list, target: str, ho
         else:
             i, ax = draw(st.sampled_from(users))
             a = np.asarray(args[i])
+            assume(a.shape[ax] > 0)  # an empty axis has no element to repeat
             args[i] = np.concatenate([a, np.take(a, [a.shape[ax] - 1], axis=ax)], axis=ax)
         return args
     i = pos[target]
@@ -344,6 +430,18 @@ def _break(draw, fn: Function, dims: dict[str, int], args: list, target: str, ho
         else:
             args[i] = int(arg.min) - 1 if how == "below_min" else _int_max(arg, dims) + 1
         return args
+    if arg.dtype == "int":  # integer array
+        if how == "wrong_ndim":
+            args[i] = np.asarray(args[i]).reshape(1, *np.shape(args[i]))
+            return args
+        assume(np.size(args[i]) > 0)  # corrupting one element needs an element (dims may allow size 0)
+        if how == "wrong_type":
+            args[i] = _layout(draw, np.asarray(args[i]).astype(draw(st.sampled_from([np.float64, np.bool_]))))
+            return args
+        b = np.array(args[i], dtype=np.int64, order="C")
+        b.reshape(-1)[draw(st.integers(0, b.size - 1))] = int(arg.min) - 1 if how == "below_min" else _int_max(arg, dims) + 1
+        args[i] = _layout(draw, b)
+        return args
     bad = {
         "nonfinite": draw(st.sampled_from([float("nan"), float("inf"), -float("inf")])),
         "below_min": _beyond(float(arg.min), -1) if not arg.exclusive_min else float(arg.min),
@@ -351,29 +449,38 @@ def _break(draw, fn: Function, dims: dict[str, int], args: list, target: str, ho
     }
     if arg.kind == "float":
         args[i] = bad[how]
-    elif how == "wrong_ndim":
+        return args
+    if how == "wrong_ndim":
         args[i] = np.asarray(args[i]).reshape(1, *np.shape(args[i]))
-    else:
-        b = np.array(args[i], dtype=np.float64, order="C")  # C copy: reshape(-1) is a view we can write through
-        b.reshape(-1)[draw(st.integers(0, b.size - 1))] = bad[how]
-        args[i] = _layout(draw, b)
+        return args
+    assume(np.size(args[i]) > 0)  # corrupting one element needs an element (dims may allow size 0)
+    b = np.array(args[i], dtype=np.float64, order="C")  # C copy: reshape(-1) is a view we can write through
+    b.reshape(-1)[draw(st.integers(0, b.size - 1))] = bad[how]
+    args[i] = _layout(draw, b)
     return args
+
+
+def _bad(fn: Function, options: list[tuple[str, str]]):
+    @st.composite
+    def bad(draw):
+        dims, args = _draw_valid(draw, fn)
+        target, how = draw(st.sampled_from(options))
+        return tuple(_break(draw, fn, dims, args, target, how))
+
+    return bad()
+
+
+def invalid_strategies(fn: Function) -> dict[str, object]:
+    """One strategy per way of violating the contract ("arg:how"), so each gets its own fuzzing budget."""
+    options = _invalid_options(fn) if fn.validates_inputs else []
+    return {f"{target}:{how}": _bad(fn, [(target, how)]) for target, how in options}
 
 
 def strategy(fn: Function, invalid: bool = False):
     """Argument tuples for `fn`: inside the contract, or (invalid=True) violating exactly one declared rule."""
     if invalid:
         options = _invalid_options(fn) if fn.validates_inputs else []
-        if not options:
-            return None
-
-        @st.composite
-        def bad(draw):
-            dims, args = _draw_valid(draw, fn)
-            target, how = draw(st.sampled_from(options))
-            return tuple(_break(draw, fn, dims, args, target, how))
-
-        return bad()
+        return _bad(fn, options) if options else None
 
     @st.composite
     def good(draw):
@@ -407,12 +514,21 @@ def workloads(c: Contract, rows: int, cols: int, seed: int = 2718) -> dict[str, 
         dims = _bench_dims(fn, rows, cols)
         args = []
         for a in fn.args:
-            if a.is_array:
+            if a.is_array and a.dtype == "int":
+                lo = int(a.min) if a.declared_min else -1000
+                hi = _int_max(a, dims) if a.declared_max else 1000
+                if hi < lo:
+                    raise ValueError(f"contract {c.path.name}: {fn.name}.{a.name}: empty integer range at the benchmark size")
+                args.append(rng.integers(lo, hi, size=_shape(a, dims), endpoint=True, dtype=np.int64))
+            elif a.is_array:
                 lo, hi = max(float(a.min), -1e3), min(float(a.max), 1e3)
                 args.append(rng.uniform(lo, hi, size=_shape(a, dims)))
             elif a.kind == "int":
                 hi = _int_max(a, dims)
-                args.append(int(min(max(a.bench if a.bench is not None else a.min, a.min), hi)))
+                value = a.bench if a.bench is not None else a.min
+                if not a.min <= value <= hi:
+                    raise ValueError(f"contract {c.path.name}: {fn.name}.{a.name}: bench = {value} is outside [{a.min}, {hi}] at the benchmark size")
+                args.append(int(value))
             else:
                 args.append(float(a.bench) if a.bench is not None else (float(a.min) + float(a.max)) / 2)
         out[fn.name] = tuple(args)
@@ -440,12 +556,32 @@ def _jsonable(value):
 
 
 def _outcome(fn, args) -> tuple[str, object]:
-    try:
-        return "ok", fn(*deepcopy(args))
-    except ValueError as exc:
-        return "ValueError", str(exc)
-    except Exception as exc:  # noqa: BLE001 - any other exception is a contract mismatch in the reference
-        return "error", f"{type(exc).__name__}: {exc}"
+    from .runner import call_checked
+
+    out = call_checked(fn, deepcopy(args))
+    if out.mutated:
+        return "mutated", "the reference modified its input arguments"
+    return out.kind, out.value
+
+
+def _expected(fn: Function, value) -> list:
+    """The reference's output as JSON, checked against the output policy that verification applies."""
+    from .eval import compare
+
+    if fn.outputs > 1:
+        if not isinstance(value, (tuple, list)) or len(value) != fn.outputs:
+            raise ValueError(f"contract mismatch in {fn.name}: `outputs = {fn.outputs}` but the reference returned {type(value).__name__}")
+        parts = [np.asarray(v) for v in value]
+    elif isinstance(value, tuple):
+        raise ValueError(f"contract {fn.name}: the reference returns a tuple of {len(value)}; declare `outputs = {len(value)}`")
+    else:
+        parts = [np.asarray(value)]
+    for p in parts:
+        ok, why, _ = compare(p, p, {"atol": 0.0, "rtol": 0.0})
+        if not ok:
+            raise ValueError(f"contract {fn.name}: the reference returned an output that verification cannot compare ({why}); "
+                             "outputs must be finite numbers or arrays of them")
+    return [p.tolist() for p in parts] if fn.outputs > 1 else parts[0].tolist()
 
 
 def _collect(ref_fn, strat, expect: str, budget: int) -> list[tuple]:
@@ -453,6 +589,8 @@ def _collect(ref_fn, strat, expect: str, budget: int) -> list[tuple]:
 
     On a mismatch Hypothesis shrinks to a minimal example, which is reported as a contract error.
     """
+    from hypothesis import HealthCheck, given, settings
+
     seen: list[tuple] = []
     failure: dict = {}
 
@@ -490,7 +628,7 @@ def freeze(path: Path, force: bool = False, examples: int = 300) -> dict:
     if c.cases_path.exists() and not force:
         raise ValueError(f"{c.cases_path.name} already exists: frozen cases are immutable. Re-freeze with --force only for a "
                          "deliberate new revision (bump [suite].version and record why)")
-    module = _load_file(c.reference, "rustbridge_contract_reference_" + re.sub(r"\W", "_", c.name))
+    module = _load_file(c.reference, "rustbridge_contract_reference_" + re.sub(r"\W", "_", c.name), local_imports=True)
     cases, summary = [], {}
     for fn in c.functions.values():
         ref_fn = getattr(module, fn.name, None)
@@ -501,23 +639,31 @@ def freeze(path: Path, force: bool = False, examples: int = 300) -> dict:
         if bad is not None:
             groups.append(("ValueError", _collect(ref_fn, bad, "ValueError", max(50, examples // 2)), max(4, c.fixtures // 2)))
         chosen: list[tuple[str, list]] = []
+        dropped = 0
         for expect, generated, count in groups:
             unique, keys = [], set()
             for args in generated:
                 encoded = json.loads(json.dumps([_jsonable(a) for a in args]))
                 key = json.dumps(encoded, sort_keys=True)
-                if key not in keys and _outcome(ref_fn, encoded)[0] == expect:  # JSON round trip must keep the outcome
-                    keys.add(key)
-                    unique.append(encoded)
+                if key in keys:
+                    continue
+                if _outcome(ref_fn, encoded)[0] != expect:  # fixed cases are stored as JSON: the round trip must keep the outcome
+                    dropped += 1
+                    continue
+                keys.add(key)
+                unique.append(encoded)
+            if not unique:
+                raise ValueError(f"contract {fn.name}: none of the generated {'valid' if expect == 'ok' else 'invalid'} inputs keeps its outcome "
+                                 "when passed as JSON lists (fixed cases are stored as JSON); make the reference accept lists, e.g. with np.asarray")
             chosen += [(expect, a) for a in _pick(unique, count)]
         for i, (expect, args) in enumerate(chosen):
             case = {"id": f"{fn.name}-{i + 1:02d}", "task": fn.name, "split": "dev" if i < 3 else "challenge", "args": args}
             if expect == "ok":
-                case["expected"] = np.asarray(ref_fn(*deepcopy(args))).tolist()
+                case["expected"] = _expected(fn, ref_fn(*deepcopy(args)))
             else:
                 case["expected_error"] = "ValueError"
             cases.append(case)
-        summary[fn.name] = {"valid": sum(e == "ok" for e, _ in chosen), "invalid": sum(e != "ok" for e, _ in chosen)}
+        summary[fn.name] = {"valid": sum(e == "ok" for e, _ in chosen), "invalid": sum(e != "ok" for e, _ in chosen), "dropped_by_json_round_trip": dropped}
     import hypothesis
 
     payload = {"schema_version": 1, "suite": c.name, "version": c.version, "generated_by": "rustbridge contract freeze",
@@ -534,7 +680,7 @@ def freeze(path: Path, force: bool = False, examples: int = 300) -> dict:
 def _guess(annotation: str | None) -> dict:
     text = annotation or ""
     if any(t in text for t in ("ndarray", "NDArray", "ArrayLike", "Sequence", "list", "List")):
-        return {"kind": "vector", "size": "n", "_todo": "vector or matrix? set min/max bounds"}
+        return {"kind": "vector", "size": "n", "_todo": "vector or matrix? dtype = \"int\" for integer arrays; set min/max bounds"}
     if text in ("float", "np.float64", "numpy.float64"):
         return {"kind": "float", "_todo": "set min/max bounds"}
     if text in ("int", "np.int64", "numpy.int64"):
@@ -566,11 +712,15 @@ def init(source: Path, output: Path | None = None, force: bool = False) -> Path:
         "version = 1",
         f"reference = {json.dumps(Path(os.path.relpath(source, output.resolve().parent)).as_posix())}",
         "fixtures_per_function = 12",
+        "# depends = [\"helpers.py\"]   # other local files the reference imports: hashed with it",
     ]
     for f in funcs:
+        returns = ast.unparse(f.returns) if f.returns else ""
         lines += ["", f"[functions.{f.name}]", "atol = 1e-9            # TODO: absolute tolerance (0.0 = exact)", "rtol = 1e-9",
-                  "validates_inputs = false   # TODO: true if the function raises ValueError outside the contract",
-                  "dims = { n = { min = 1, max = 40 } }   # symbolic sizes shared by array arguments", "args = ["]
+                  "validates_inputs = false   # TODO: true if the function raises ValueError outside the contract"]
+        if returns.startswith(("tuple", "Tuple")):
+            lines.append("outputs = 2               # TODO: number of arrays in the returned tuple")
+        lines += ["dims = { n = { min = 1, max = 40 } }   # symbolic sizes shared by array arguments", "args = ["]
         for a in f.args.args:
             spec = {"name": a.arg, **_guess(ast.unparse(a.annotation) if a.annotation else None)}
             todo = spec.pop("_todo")

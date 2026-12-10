@@ -9,6 +9,7 @@ from .decide import decide, to_markdown
 from .fuzz import fuzz
 from .eval import benchmark, load_corpus, verify
 from .integrity import DEFAULT_SUITE, SUITES, check
+from .runner import DEFAULT_TIMEOUT, ISOLATION_MODES
 
 
 def _size(text: str) -> tuple[int, int]:
@@ -17,6 +18,19 @@ def _size(text: str) -> tuple[int, int]:
     except ValueError:
         raise ValueError(f"invalid --size {text!r}; expected ROWSxCOLS like 1024x16") from None
     return rows, cols
+
+
+def _isolation(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--isolation", choices=ISOLATION_MODES, default="process",
+                   help="process (default): candidates and baselines run in worker processes, so a crash or hang is reported as a failure; "
+                        "inprocess: import them into the harness (faster, no protection)")
+    p.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT, help=f"Seconds allowed per call with --isolation process (default {DEFAULT_TIMEOUT:g})")
+
+
+def _timing(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--rounds", type=int, default=5, help="Timing rounds per implementation; each in a fresh process with --isolation process (default 5)")
+    p.add_argument("--warmups", type=int, default=3, help="Untimed calls before the timed calls of each round (default 3)")
+    p.add_argument("--cold-runs", type=int, default=1, help="Fresh processes per task measuring import, first call (incl. JIT) and peak memory; 0 disables")
 
 
 def main(argv=None):
@@ -33,6 +47,7 @@ def main(argv=None):
     val.add_argument("--candidate", required=True, help="Trusted local importable module or reference (harness smoke test)")
     val.add_argument("--split", choices=["all", "dev", "challenge"], default="all")
     val.add_argument("--task")
+    _isolation(val)
     bench = sub.add_parser("bench")
     bench.add_argument("--candidate", required=True)
     bench.add_argument("--rows", type=int, default=1024)
@@ -40,12 +55,15 @@ def main(argv=None):
     bench.add_argument("--repeats", type=int, default=15)
     bench.add_argument("--protocol", choices=["list", "ndarray"], default="list", help="How the candidate receives arrays")
     bench.add_argument("--baseline", action="append", default=[], help="Extra implementation to time (module or .py path); repeatable")
+    _isolation(bench)
+    _timing(bench)
     fz = sub.add_parser("fuzz", help="Property-based differential testing against the reference")
     fz.add_argument("--candidate", required=True)
     fz.add_argument("--task")
     fz.add_argument("--examples", type=int, default=200)
     fz.add_argument("--protocol", choices=["list", "ndarray"], default="list")
     fz.add_argument("--valid-only", action="store_true", help="Do not generate out-of-contract inputs")
+    _isolation(fz)
     dec = sub.add_parser("decide", help="Verify + fuzz + benchmark, then a migrate/keep verdict per task")
     dec.add_argument("--candidate", required=True)
     dec.add_argument("--protocol", choices=["list", "ndarray"], default="list")
@@ -57,6 +75,10 @@ def main(argv=None):
     dec.add_argument("--min-gain", type=float, default=1.5)
     dec.add_argument("--size", action="append", default=[], help="Benchmark size ROWSxCOLS; repeatable (default: --rows x --cols)")
     dec.add_argument("--markdown", type=Path, help="Also write a Markdown report to this path")
+    dec.add_argument("--label", help="Name used in the winning verdict, MIGRATE_<LABEL> (default: the candidate's module or file name)")
+    dec.add_argument("--strict", action="store_true", help="Exit with status 1 unless every task's verdict is MIGRATE_<LABEL>")
+    _isolation(dec)
+    _timing(dec)
     con = sub.add_parser("contract", help="Bring your own function: draft and freeze a contract for your Python code")
     con_sub = con.add_subparsers(dest="contract_command", required=True)
     con_init = con_sub.add_parser("init", help="Draft NAME.contract.toml from a Python file's public functions (not executed)")
@@ -82,17 +104,21 @@ def main(argv=None):
             tasks, cases, _ = load_corpus(args.root, args.suite)
             result = {"tasks": list(tasks.values()), "case_count": len(cases)}
         elif args.command == "verify":
-            result = verify(args.root, args.candidate, args.split, args.task, args.suite)
+            result = verify(args.root, args.candidate, args.split, args.task, args.suite, args.isolation, args.timeout)
         elif args.command == "fuzz":
-            result = fuzz(args.root, args.candidate, args.suite, args.task, args.examples, args.protocol, not args.valid_only)
+            result = fuzz(args.root, args.candidate, args.suite, args.task, args.examples, args.protocol, not args.valid_only, args.isolation, args.timeout)
         elif args.command == "decide":
             sizes = tuple(_size(s) for s in args.size) or None
-            result = decide(args.root, args.candidate, args.suite, args.protocol, tuple(args.baseline), args.examples, args.rows, args.cols, args.repeats, args.min_gain, sizes)
+            result = decide(args.root, args.candidate, args.suite, args.protocol, tuple(args.baseline), args.examples, args.rows, args.cols, args.repeats, args.min_gain, sizes,
+                            rounds=args.rounds, warmups=args.warmups, isolation=args.isolation, timeout=args.timeout, cold_runs=args.cold_runs, label=args.label)
+            if args.strict:
+                result["all_passed"] = all(d["outcome"] == "MIGRATE" for d in result["decisions"])
             if args.markdown:
                 args.markdown.parent.mkdir(parents=True, exist_ok=True)
                 args.markdown.write_text(to_markdown(result), encoding="utf-8")
         else:
-            result = benchmark(args.root, args.candidate, args.rows, args.cols, args.repeats, args.suite, args.protocol, tuple(args.baseline))
+            result = benchmark(args.root, args.candidate, args.rows, args.cols, args.repeats, args.suite, args.protocol, tuple(args.baseline),
+                               rounds=args.rounds, warmups=args.warmups, isolation=args.isolation, timeout=args.timeout, cold_runs=args.cold_runs)
         text = json.dumps(result, indent=2, allow_nan=False) + "\n"
         if args.output:
             args.output.parent.mkdir(parents=True, exist_ok=True)
