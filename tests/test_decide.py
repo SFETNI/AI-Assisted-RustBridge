@@ -135,6 +135,7 @@ def test_verdict_rejects_incorrect_before_timing():
 
 
 def test_numba_baseline_verified_and_timed():
+    pytest.importorskip("numba", reason="install the baselines extra: pip install -e .[baselines]")
     report = benchmark(ROOT, "reference", rows=16, cols=2, repeats=3, suite="loops-v1", protocol="ndarray", baselines=(NUMBA,))
     assert not report["excluded_baselines"]
     assert all(r["baselines"][NUMBA]["status"] == "ok" for r in report["results"])

@@ -1,4 +1,4 @@
-name: RustBridge baseline
+name: CI
 on:
   push:
   pull_request:
@@ -8,6 +8,7 @@ jobs:
   python:
     runs-on: ubuntu-latest
     strategy:
+      fail-fast: false
       matrix:
         python-version: ['3.11', '3.12', '3.13']
     steps:
@@ -15,11 +16,14 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
-      - run: python -m pip install -e '.[dev]'
+      - run: python -m pip install -e '.[dev,baselines]'
       - run: python -m pytest -q
       - run: rustbridge check-integrity
+      - run: rustbridge --suite loops-v1 check-integrity
+      - run: rustbridge --suite examples/byof/signal_features.contract.toml check-integrity
       - run: python scripts/sync_skills.py --check
       - run: rustbridge verify --candidate reference
+
   native:
     runs-on: ubuntu-latest
     steps:
@@ -27,13 +31,26 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: rustup toolchain install stable --profile minimal
-      - run: cargo +stable test --manifest-path examples/native/Cargo.toml --no-default-features
-      - run: |
+      - run: rustup toolchain install stable --profile minimal --component clippy,rustfmt
+      - name: Rust unit tests and lints
+        run: |
+          for crate in examples/native_nd examples/byof/native; do
+            cargo +stable test --manifest-path $crate/Cargo.toml --no-default-features
+            cargo +stable fmt --manifest-path $crate/Cargo.toml -- --check
+            cargo +stable clippy --manifest-path $crate/Cargo.toml --no-default-features --all-targets -- -D warnings
+          done
+          cargo +stable test --manifest-path examples/native/Cargo.toml --no-default-features
+      - name: Build the Python extensions and verify them
+        run: |
           python -m venv .venv
           source .venv/bin/activate
-          python -m pip install -e '.[dev]'
-          cd examples/native
-          maturin develop --release
-          cd ../..
+          python -m pip install -e '.[dev,baselines]'
+          for crate in examples/native examples/native_nd examples/byof/native; do
+            (cd $crate && maturin develop --release)
+          done
           rustbridge verify --candidate rustbridge_native
+          rustbridge verify --candidate rustbridge_nd
+          rustbridge --suite loops-v1 verify --candidate rustbridge_nd
+          rustbridge --suite loops-v1 fuzz --candidate rustbridge_nd --protocol ndarray --examples 300 > /dev/null
+          rustbridge --suite examples/byof/signal_features.contract.toml verify --candidate signal_features_rs
+          rustbridge --suite examples/byof/signal_features.contract.toml fuzz --candidate signal_features_rs --protocol ndarray --examples 300 > /dev/null

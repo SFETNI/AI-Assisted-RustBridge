@@ -1,7 +1,8 @@
-# Windows without admin rights
+# Windows setup without administrator rights
 
-Validated on Windows 11 (2026-12-10) on a machine without administrator rights, where the Visual C++ Build Tools
-(the usual MSVC linker for Rust) could not be installed. Everything below installs per user.
+The usual Rust setup on Windows needs the Visual C++ Build Tools (the MSVC linker), which require administrator
+rights to install. If you have them, use the standard MSVC toolchain. Otherwise, everything below installs per user
+and was validated on Windows 11 (2026-12-10).
 
 | Tool | How | Notes |
 |---|---|---|
