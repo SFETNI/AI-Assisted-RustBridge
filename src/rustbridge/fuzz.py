@@ -6,7 +6,7 @@ from hypothesis import HealthCheck, given, settings
 
 from .eval import compare, load_candidate, load_corpus, load_reference
 from .integrity import DEFAULT_SUITE, check
-from .strategies import strategy
+from .strategies import for_suite
 
 
 def _to_protocol(args: tuple, protocol: str) -> tuple:
@@ -95,7 +95,13 @@ def _run_phase(ref_fn, cand_fn, inputs, contract: dict, protocol: str, budget: i
     def prop(args):
         stats["examples"] += 1
         before = _describe(args)  # the input as supplied, before the candidate can touch it
-        ok, reason, error = check_example(ref_fn, cand_fn, args, contract, protocol, invalid)
+        try:
+            ok, reason, error = check_example(ref_fn, cand_fn, args, contract, protocol, invalid)
+        except GeneratorDefect as exc:
+            # The reference disagrees with the declared contract: not the candidate's fault, reported separately.
+            failure.clear()
+            failure.update({"reason": f"contract mismatch: {exc}", "max_abs_error": None, "args": before, "contract_mismatch": True})
+            raise AssertionError(str(exc)) from None
         if reason.startswith("both raised"):
             stats["invalid"] += 1
         if error is not None:
@@ -132,16 +138,19 @@ def fuzz(root: Path, candidate: str, suite: str = DEFAULT_SUITE, task: str | Non
             continue
         stats = {"examples": 0, "invalid": 0, "max_abs_error": 0.0}
         failure: dict = {}
-        phases = [("valid", examples)] + ([("invalid", max(20, examples // 4))] if invalid else [])
+        bad_inputs = for_suite(root, suite, name, invalid=True) if invalid else None
+        phases = [("valid", examples, for_suite(root, suite, name))] + ([("invalid", max(20, examples // 4), bad_inputs)] if bad_inputs is not None else [])
         passed = True
-        for phase, budget in phases:
-            if not _run_phase(getattr(ref, name), cand_fn, strategy(name, phase == "invalid"), contracts[name], protocol, budget, stats, failure, phase == "invalid"):
+        for phase, budget, inputs in phases:
+            if not _run_phase(getattr(ref, name), cand_fn, inputs, contracts[name], protocol, budget, stats, failure, phase == "invalid"):
                 failure["phase"] = phase
                 passed = False
                 break
-        result = {"task": name, "passed": passed, **stats}
+        result = {"task": name, "passed": passed, "phases": [p for p, _, _ in phases], **stats}
         if not passed:
             result["counterexample"] = failure
+            if failure.get("contract_mismatch"):
+                result["contract_mismatch"] = True
         results.append(result)
     check(root, suite)
     return {

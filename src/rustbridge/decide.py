@@ -12,6 +12,7 @@ RULES = (
     "Per size: PREFER_<baseline> if a verified baseline (e.g. Numba) is within `min_gain` of the candidate: similar speed without a Rust build.",
     "Per size: MIGRATE_RUST if correct and at least `min_gain` times faster than the reference and every verified baseline.",
     "Final verdict: the per-size verdict when all sizes agree, otherwise DEPENDS_ON_SIZE (never a single favourable size).",
+    "CONTRACT_ERROR if the Python reference itself contradicts the declared contract (fix the contract or the reference first).",
 )
 
 
@@ -95,6 +96,8 @@ def decide(root: Path, candidate: str, suite: str = DEFAULT_SUITE, protocol: str
             v, reason = verdict(not why_not, why_not, entry, min_gain, error)
             per_size.append({"size": label, "verdict": v, "reason": reason, "timing": entry})
         final, reason = combine(per_size)
+        if fz.get("contract_mismatch"):
+            final, reason = "CONTRACT_ERROR", fz["counterexample"]["reason"]
         decisions.append({
             "task": task,
             "verdict": final,

@@ -253,3 +253,15 @@ def strategy(task: str, invalid: bool = False):
     if task in TASK_INVALID:
         return st.one_of(bad_first_array(task), TASK_INVALID[task])
     return bad_first_array(task)
+
+
+def for_suite(root, suite: str, task: str, invalid: bool = False):
+    """Strategy for a built-in suite task or a contract suite function; None when there is no invalid phase."""
+    from .contract import is_contract, load_for, strategy as contract_strategy
+
+    if is_contract(suite):
+        functions = load_for(root, suite).functions
+        if task not in functions:
+            raise ValueError(f"no function {task!r} in contract {suite}")
+        return contract_strategy(functions[task], invalid)
+    return strategy(task, invalid)
