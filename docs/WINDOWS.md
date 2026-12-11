@@ -32,3 +32,9 @@ cd examples\native_nd; ..\..\.venv\Scripts\maturin.exe develop --release --uv; c
   evidence; take published numbers from Linux CI (and MSVC CI on Windows) once remote CI is enabled.
 - **Locked extension files.** A running Python process that imported an extension keeps its `.pyd` locked;
   `maturin develop` cannot replace it until that process exits.
+- **Slow process start.** On managed Windows machines (endpoint protection scanning every DLL load) a new Python
+  process that imports NumPy can take several seconds. Process isolation (the default) starts a worker per round,
+  per cold-start run and after every crash, so `decide` takes minutes rather than seconds. For quick iteration use
+  `--isolation inprocess --cold-runs 0 --rounds 2`; keep the defaults for numbers you report.
+- **Crash dialogs.** Workers disable the Windows Error Reporting dialog, so a crashing extension exits at once and is
+  reported as a crash (exit codes are shown in hex, e.g. `0xC0000005` for an access violation).

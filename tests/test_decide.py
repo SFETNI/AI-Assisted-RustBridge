@@ -261,5 +261,9 @@ def test_decide_excludes_baseline_that_fails_fuzzing(monkeypatch):
     sneaky = module("sneaky_baseline", ewma=ref.ewma, dtw_distance=ref.dtw_distance, tree_predict=ref.tree_predict, rolling_max=rolling_max)
     monkeypatch.setitem(sys.modules, "sneaky_baseline", sneaky)
     report = decide(ROOT, "reference", suite="loops-v1", baselines=("sneaky_baseline",), examples=200, rows=16, cols=2, repeats=3)
-    assert "sneaky_baseline" in report["excluded_baselines"]
-    assert all("sneaky_baseline" not in (p["timing"] or {}).get("baselines", {}) for d in report["decisions"] for p in d["by_size"])
+    assert "rolling_max" in report["excluded_baselines"]["sneaky_baseline"]
+    # Gated per task (rules/3): never timed where it is wrong, still compared where it is correct.
+    for d in report["decisions"]:
+        for p in d["by_size"]:
+            status = ((p["timing"] or {}).get("baselines", {}).get("sneaky_baseline") or {}).get("status")
+            assert status != "ok" if d["task"] == "rolling_max" else status == "ok"

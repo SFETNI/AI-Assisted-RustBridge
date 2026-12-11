@@ -5,15 +5,17 @@
 [![CI](https://github.com/SFETNI/AI-Assisted-RustBridge/actions/workflows/ci.yml/badge.svg)](https://github.com/SFETNI/AI-Assisted-RustBridge/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 ![Python 3.11–3.13](https://img.shields.io/badge/python-3.11%E2%80%933.13-blue)
-![Status: preview](https://img.shields.io/badge/status-0.1.0%20preview-orange)
+![Status: preview](https://img.shields.io/badge/status-0.2.0%20preview-orange)
 
 AI coding agents can now port a numeric Python function to Rust in minutes. Whether the port is **correct**, and
 whether it is **worth having**, are separate questions. RustBridge answers both:
 
 1. It checks a candidate implementation (Rust via PyO3, Numba, anything importable) against your Python function
    with frozen test cases and thousands of generated inputs, including the awkward ones.
-2. It times the candidate against your Python *and* against a fair alternative such as Numba, at several input sizes.
-3. It returns one verdict per function: migrate, use Numba, keep Python, or reject.
+2. It times the candidate against your Python *and* against a fair alternative such as Numba, at several input sizes,
+   in fresh processes, with confidence intervals, plus cold start and peak memory.
+3. It returns one verdict per function: migrate, use Numba, keep Python, reject, or "the evidence is not enough".
+   A candidate that crashes or hangs is rejected with the input that did it; the harness keeps running.
 
 The agent writes the code; the harness decides. Keeping Python is a valid, often correct, outcome.
 
@@ -22,11 +24,12 @@ flowchart LR
     P["Your Python function<br/>(the reference)"] --> V
     C["Candidate<br/>Rust / Numba / ..."] --> V
     V["1 · Fixed cases<br/>frozen, hash-protected"] --> F["2 · Fuzzing<br/>generated valid and invalid inputs"]
-    F --> B["3 · Benchmark<br/>Python vs baselines vs candidate<br/>at several sizes"]
+    F --> B["3 · Benchmark<br/>Python vs baselines vs candidate<br/>fresh processes, several sizes,<br/>95% intervals, cold start, memory"]
     B --> D{"4 · Verdict"}
-    D --> M["MIGRATE_RUST"]
+    D --> M["MIGRATE_&lt;candidate&gt;"]
     D --> N["PREFER_NUMBA"]
     D --> K["KEEP_PYTHON"]
+    D --> I["INSUFFICIENT_EVIDENCE"]
     D --> S["DEPENDS_ON_SIZE"]
     V -. any failure .-> R["REJECT<br/>+ minimal failing input"]
     F -. any failure .-> R
@@ -35,13 +38,17 @@ flowchart LR
 ## What a result looks like
 
 From the worked example in [`examples/byof/`](examples/byof/): three functions, a Rust port written by Codex, and a
-Numba baseline. Times are medians per call on a Windows laptop.
+Numba baseline. Warm medians per call on a Windows laptop at the larger size; brackets are 95% intervals; the verdict
+combines both sizes (1024x16 and 16384x64).
 
 | Function | Python | Numba | Rust | Verdict |
 |---|---|---|---|---|
-| `detect_peaks` (sequential scan, 1M samples) | 171.5 ms | 5.2 ms | 10.0 ms | **PREFER_NUMBA**: Rust is 17x faster than Python, Numba faster still |
-| `haversine_km` (vectorized NumPy, 1M pairs) | 109.0 ms | 47.5 ms | 62.2 ms | **DEPENDS_ON_SIZE**: keep Python for small inputs, Numba for large |
-| `knn_mean_distance` (O(n²·d), 2000 × 64) | 298.8 ms | 132.5 ms | 89.3 ms | **DEPENDS_ON_SIZE**: Rust leads Numba by 2.4x at 1024 points, 1.48x at 2000 |
+| `detect_peaks` (sequential scan, 1M samples) | 153.7 ms | 4.8 ms | 8.9 ms | **PREFER_NUMBA**: Rust is 17x faster than Python, Numba faster still (Rust at 0.54x [0.52–0.57] Numba's speed) |
+| `haversine_km` (vectorized NumPy, 1M pairs) | 101.2 ms | 42.5 ms | 55.5 ms | **INSUFFICIENT_EVIDENCE**: at 1024 pairs Rust vs Python is 1.46x [1.40–1.51], on the threshold; at 1M pairs Numba is faster |
+| `knn_mean_distance` (O(n²·d), 2000 × 64) | 404.1 ms | 120.2 ms | 79.4 ms | **INSUFFICIENT_EVIDENCE**: Rust leads Numba 2.44x [2.38–2.49] at 1024 points but only 1.51x [1.33–1.54] at 2000 |
+
+Cold start tells a different story: in a fresh process, importing the Numba module and compiling the first call took
+5.3–8.4 s; the Rust extension took 0.3–0.4 s. The report shows this next to the warm verdict instead of mixing it in.
 
 Every Rust function first passed 54/54 frozen cases and 1,250 generated inputs each. A failing candidate never gets
 timed: it gets `REJECT` and the smallest input that breaks it. Real output for a port that converts its integer
@@ -56,14 +63,19 @@ args = [{"shape": [1], "values": [0.0]}, 0.0, true]      # refractory=True must 
 
 | Verdict | Meaning | What to do |
 |---|---|---|
-| `REJECT` | The candidate disagrees with your function on at least one input | Fix the candidate; the report contains a minimal failing input |
-| `KEEP_PYTHON` | Correct, but less than 1.5x faster than your Python | Keep Python |
-| `PREFER_NUMBA` (`PREFER_<baseline>`) | Correct and fast, but a verified baseline is within 1.5x of it | Use the simpler option: no Rust build to maintain |
-| `MIGRATE_RUST` | Correct and at least 1.5x faster than Python and every verified baseline, at every size | Migrate (the label assumes the candidate is the Rust port) |
+| `REJECT` | The candidate disagrees with your function on at least one input, or crashes or hangs | Fix the candidate; the report contains a minimal failing input |
+| `KEEP_PYTHON` | Correct, but conclusively less than 1.5x faster than your Python | Keep Python |
+| `PREFER_NUMBA` (`PREFER_<baseline>`) | Correct and fast, but a verified baseline is conclusively within 1.5x of it | Use the simpler option: no Rust build to maintain |
+| `MIGRATE_<candidate>` | Correct and conclusively at least 1.5x faster than Python and every verified baseline, at every size | Migrate. Named after the candidate (`--label rust` gives `MIGRATE_RUST`, the 0.1 name) |
+| `INSUFFICIENT_EVIDENCE` | The 95% interval of a deciding speed ratio contains the 1.5x threshold | Treat as a tie, or rerun with more `--rounds`; never pick the favourable run |
 | `DEPENDS_ON_SIZE` | The verdict changes with input size | Decide from your real data sizes; never pick the favourable size |
 | `CONTRACT_ERROR` | Your own Python function contradicts its declared contract | Fix the contract or the function first |
+| `NO_TIMING` | Correct for this function, but not timed because another function failed a public case | Fix the other function, then rerun |
 
-Rules are versioned (`verdict-rules/2`), and the 1.5x threshold is configurable (`--min-gain`).
+"Conclusively" means the whole 95% bootstrap interval of the ratio is on one side of the threshold. Rules are
+versioned (`verdict-rules/3`), listed in every report, and the 1.5x threshold is configurable (`--min-gain`). Cold
+start and peak memory are reported next to the warm timings; they do not change the verdict, but the reason says so
+when a tie with Numba hides a much faster cold start.
 
 ## Quick start
 
@@ -185,12 +197,15 @@ were fixed with regression tests.
 For each function, Hypothesis generates hundreds to thousands of inputs and compares the candidate with your function:
 
 - **Values** within your tolerances (`atol`, `rtol`), and the same output shape.
-- **Dtypes and memory layouts**: float64, float32 and int64 arrays; C order, Fortran order and strided views.
+- **Dtypes and memory layouts** (`--protocol ndarray`): float64, float32 and int64 arrays (int64/int32 for integer
+  arrays); C order, Fortran order and strided views, reproduced exactly inside the worker process.
 - **Errors**: out-of-contract inputs (NaN/inf, out-of-range values, wrong rank, empty or mismatched sizes, wrong
   argument types) must raise `ValueError` exactly where your function does: not `TypeError`, not a crash, not a
   silent result.
 - **No input mutation**: values, shape, strides, dtype and writeability are compared before and after the call.
-- **Minimal counterexamples**: any failure is shrunk to the smallest input that still fails.
+- **Crashes and hangs**: the candidate runs in a worker process with a per-call timeout; a segfault, abort or hang is
+  a failure with the input that caused it.
+- **Minimal counterexamples**: any other failure is shrunk to the smallest input that still fails.
 
 ## What's in the repository
 
@@ -214,20 +229,24 @@ Details and method in [docs/RESULTS.md](docs/RESULTS.md).
 
 - **Fuzzing finds what fixed cases miss.** The starter Rust crate passed 42/42 fixed cases and was still rejected on
   every task: malformed inputs raised `TypeError` instead of `ValueError`.
-- **For loop-heavy numeric code, Rust and Numba run at about the same speed** (Rust at 0.5–1x Numba's speed on 5 of
-  6 loop tasks), both 3–50x faster than pure Python loops. The question is usually "Rust or Numba?", not
-  "Rust or Python?".
-- **For code that is already vectorized NumPy, gains are small and change with input size.**
+- **For loop-heavy numeric code, Rust and Numba run at about the same warm speed** (Rust at 0.5–1x Numba's speed on
+  5 of 6 loop tasks, intervals included), both 3–50x faster than pure Python loops. The question is usually
+  "Rust or Numba?", not "Rust or Python?". **Cold, Rust starts 16–23x sooner** (no JIT, no `numba` import).
+- **For code that is already vectorized NumPy, gains are small and change with input size.** With intervals, the
+  0.1 borderline `standardize` win became `INSUFFICIENT_EVIDENCE` (1.62x [1.23–1.71]).
 - **Unfair baselines produce false wins.** Twice, a clear Rust "win" shrank or disappeared once the Numba baseline
   was written as carefully as the Rust. Baselines need the same algorithm, not only the same answer.
 
 ## Limits
 
-- Preview release: one development machine, single runs per configuration; treat differences under ~10–20% as noise.
-- Contract arguments: float vectors and matrices, float and int scalars. Not yet: integer index arrays, 3-D+ arrays,
-  strings, keyword-only or optional arguments, multiple outputs.
+- Preview release: published numbers come from one development machine. Intervals capture run-to-run noise on that
+  machine, not differences between machines.
+- Contract arguments: float and integer vectors and matrices, float and int scalars; tuples of outputs. Not yet: 3-D+
+  arrays, strings, keyword-only or optional arguments.
 - Fixed cases are public and fuzzing samples a bounded domain: strong evidence, not a proof of equivalence.
-- Your function, candidates and baselines run in-process. Use RustBridge only on code you trust.
+- Process isolation protects the harness from crashes and hangs; it is not a security sandbox. Your function,
+  candidates and baselines run with your rights. Use RustBridge only on code you trust.
+- Windows and macOS CI jobs exist but have not been observed passing yet; Linux CI is the reference.
 
 ## Contributing and license
 

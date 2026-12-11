@@ -38,7 +38,7 @@ rustbridge --suite my_features.contract.toml decide --candidate my_features_rs -
    ```
    Fix the contract (here: `n = { min = 2 }`) or the code, then freeze again.
 4. Writes `NAME.cases.json` (a spread of valid and invalid cases with your function's outputs) and
-   `NAME.frozen.sha256.json` (hashes of your code, the contract and the cases). Any later edit to the three files
+   `NAME.frozen.sha256.json` (hashes of your code, the contract, the cases and any `depends` files). Any later edit to these files
    makes every command refuse to run until you deliberately re-freeze with `--force`, which you should treat as a
    new suite revision (bump `[suite].version`).
 
@@ -50,12 +50,14 @@ name = "my-features"           # required
 version = 1
 reference = "my_features.py"   # required, relative to the contract file
 fixtures_per_function = 12     # valid fixed cases per function (invalid ones: half as many, at least 4)
+depends = ["helpers.py"]       # optional: other local files your reference imports; hashed with it
 
 [functions.my_function]        # one table per function, named exactly like the Python function
 atol = 1e-9                    # required; output must satisfy numpy.allclose(candidate, reference, atol, rtol)
 rtol = 1e-9                    # required; use 0.0 for both for exact (e.g. integer) outputs
 validates_inputs = true        # your function raises ValueError outside the contract (enables invalid fuzzing)
 skip_invalid = []              # opt out of invalid kinds: nonfinite, range, ndim, size, mismatch, type
+outputs = 1                    # >1 when the function returns a tuple of that many arrays/scalars
 dims = { n = { min = 1, max = 40, bench_max = 100000 } }
 args = [ ... ]                 # every positional argument, in call order
 ```
@@ -69,6 +71,7 @@ below it must be rejected). `max` only limits the size of generated test inputs.
 |---|---|---|---|
 | `vector` | `size` (a dim), `min`, `max` | 1-D float64, float32 or int64 arrays, C order or strided | NaN/±inf (`nonfinite`); values beyond a *declared* `min`/`max` (`range`); an extra dimension (`ndim`) |
 | `matrix` | `rows`, `cols` (dims), `min`, `max` | 2-D arrays, C, Fortran or strided | same as vector |
+| `vector` / `matrix` with `dtype = "int"` | as above; `max` may be a dim expression (`"n-1"` for indices into an array of length n); `strict_type` | int64 or int32 arrays, C order or strided | values beyond a declared bound (`range`); an extra dimension (`ndim`); with `strict_type`: the same values as float64 or bool arrays (`type`) |
 | `float` | `min`, `max`, `exclusive_min`, `exclusive_max`, `bench` | Python floats in range, boundaries included | NaN/±inf; beyond a declared bound |
 | `int` | `min`, `max` (int or dim expression like `"n"`, `"n-1"`), `strict_type`, `bench` | Python ints in range | `min - 1`, `max + 1` (`range`); with `strict_type`: `True`, a float, a str, `None` (`type`) |
 
@@ -86,20 +89,30 @@ uniform within the bounds (clipped to ±1e3); scalars take `bench`, else the mid
 A candidate is any importable module or `.py` file exposing functions with the same names and arguments:
 a PyO3 extension (`maturin develop --release`), a Numba file, a refactored Python file. It must:
 
-- return the same values within tolerance, with the same output shape;
-- raise `ValueError` wherever your function does (not `TypeError`, not a crash);
+- return the same values within tolerance, with the same output shape (and, for `outputs = N`, a tuple of N);
+- return integers where your function returns integers (compared exactly when `atol = rtol = 0`);
+- raise `ValueError` wherever your function does (not `TypeError`, not a crash, not a hang);
 - leave its inputs untouched (values, shape, strides, dtype, writeability are all checked).
 
 `--protocol ndarray` passes NumPy arrays (use for native code reading arrays directly); `--protocol list` passes
-Python lists.
+Python lists. Dtype and memory-layout coverage only applies to `--protocol ndarray`.
+
+By default (`--isolation process`) candidates and baselines run in worker processes: a segfault, abort or Rust
+`panic = "abort"` is reported as a crash, and a call that exceeds `--timeout` seconds (default 60) as a timeout, both
+with the input that caused it (not shrunk: shrinking would restart a worker per step). `--isolation inprocess` imports
+them into the harness instead: faster, no protection.
 
 ## Limits (current version)
 
-- Argument kinds: float vectors and matrices, float and int scalars. Not yet: integer index arrays, 3-D+ arrays,
-  strings, dicts, objects, keyword-only arguments, optional arguments.
-- Outputs: a numeric array or scalar. Tuples of differently shaped arrays and non-numeric outputs are not compared.
-- Functions must be deterministic and must not modify their inputs.
-- Your code, candidates and baselines run in-process: use RustBridge only on trusted code.
+- Argument kinds: float and integer vectors and matrices, float and int scalars. Not yet: 3-D+ arrays, strings,
+  dicts, objects, keyword-only arguments, optional arguments.
+- Outputs: numeric arrays or scalars, or a tuple of them (`outputs`). Non-numeric or non-finite outputs are not
+  compared (freezing rejects a reference that returns them).
+- An empty list carries no dtype: with `--protocol list` and in the JSON fixed cases an empty integer array arrives
+  as `[]`. A function with `dtype = "int"` arrays whose dims allow size 0 should accept an empty list.
+- Functions must be deterministic and must not modify their inputs (freezing and fuzzing check the reference too).
+- Process isolation protects the harness from crashes and hangs; it is not a security sandbox. Your code, candidates
+  and baselines run with your rights: use RustBridge only on trusted code.
 - Fixed cases are generated from your own function: they show the candidate agrees with it, not that your function
   is right.
 - Numba caches compiled code under the module's name. RustBridge loads `.py` candidates under their natural module

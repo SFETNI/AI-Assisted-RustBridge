@@ -4,13 +4,22 @@ on:
   pull_request:
 permissions:
   contents: read
+defaults:
+  run:
+    shell: bash
 jobs:
   python:
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
+        os: [ubuntu-latest]
         python-version: ['3.11', '3.12', '3.13']
+        include:
+          - os: windows-latest
+            python-version: '3.13'
+          - os: macos-latest
+            python-version: '3.13'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -54,3 +63,29 @@ jobs:
           rustbridge --suite loops-v1 fuzz --candidate rustbridge_nd --protocol ndarray --examples 300 > /dev/null
           rustbridge --suite examples/byof/signal_features.contract.toml verify --candidate signal_features_rs
           rustbridge --suite examples/byof/signal_features.contract.toml fuzz --candidate signal_features_rs --protocol ndarray --examples 300 > /dev/null
+          rustbridge --suite examples/byof/signal_features.contract.toml decide --candidate signal_features_rs --protocol ndarray \
+            --baseline examples/byof/signal_features_numba.py --examples 50 --repeats 5 --rounds 2 --size 256x8 --markdown runs/ci-decide.md
+
+  # Windows (MSVC toolchain on the runner) and macOS: build the PyO3 extensions with pip (maturin backend)
+  # and verify them through the default process isolation. Rust unit tests and lints stay on Linux.
+  native-cross-platform:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: rustup toolchain install stable --profile minimal
+      - name: Build the Python extensions and verify them
+        run: |
+          python -m pip install -e '.[dev,baselines]'
+          python -m pip install ./examples/native_nd ./examples/byof/native
+          rustbridge verify --candidate rustbridge_nd
+          rustbridge --suite loops-v1 verify --candidate rustbridge_nd
+          rustbridge --suite loops-v1 fuzz --candidate rustbridge_nd --protocol ndarray --examples 100 > /dev/null
+          rustbridge --suite examples/byof/signal_features.contract.toml verify --candidate signal_features_rs
+          rustbridge --suite examples/byof/signal_features.contract.toml fuzz --candidate signal_features_rs --protocol ndarray --examples 100 > /dev/null
